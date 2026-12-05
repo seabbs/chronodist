@@ -1,0 +1,386 @@
+---
+title: "Epidemic phase and the root-date prior"
+description: "How the prior on the date of the first event biases imputed dates and delays when incidence grows or declines"
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  message = FALSE,
+  warning = FALSE,
+  error = FALSE,
+  fig.width = 8,
+  fig.path = file.path("figures", "growth-rates-")
+)
+```
+
+When a person's onset date is missing, it is imputed back from their later dates.
+Where it lands depends on the *root-date prior*, the prior on the date of the first event in each person's tree.
+A flat prior, which `chronofix` also uses, assumes onsets are equally likely on every day.
+This article simulates line lists with growing, flat and declining incidence and shows what each prior does to imputed onsets and delay estimates.
+For the model, see the [model vignette](model.html).
+For a fit to real data, see the [Ebola article](ebola.html).
+
+It uses `chronodist`, `chronofix` (`remotes::install_github("epic-ic/chronofix")`), CmdStan, `ggplot2` and `tidybayes`.
+
+```{r packages}
+library(chronodist)
+library(ggplot2)
+library(tidybayes)
+```
+
+# Simulated line lists
+
+Each line list holds 400 people reported over 60 days, with onsets from 30 days earlier.
+Incidence grows or declines by 10% a day, stays flat, or grows by 10% a day to a peak in the middle of the reporting period and then declines by 10% a day.
+Onset to report has a mean of 5 days and onset to hospitalisation a mean of 8.
+70% of onsets are missing, so most onsets are imputed.
+5% of recorded dates are wrong.
+
+```{r simulate}
+delays <- chronodist_delays(
+  c("onset", "onset"), c("report", "hosp"),
+  family = "gamma", name = c("report", "hosp")
+)
+truth <- c(
+  "onset to report" = 5, "onset to hosp" = 8, "missing onset" = 0.7,
+  error = 0.05
+)
+start <- as.Date("2025-01-01")
+date_min <- start - 30
+end <- start + 59
+peak <- start + 29
+# Every event has happened by then, so nothing is truncated.
+obs_time <- end + 30
+# Daily growth rate before and after the peak.
+growth <- list(
+  growing = c(0.1, 0.1), flat = c(0, 0), declining = c(-0.1, -0.1),
+  peaked = c(0.1, -0.1)
+)
+
+simulate_phase <- function(r, seed) {
+  set.seed(seed)
+  # Split onsets between the two sides of the peak by their incidence.
+  n_before <- as.numeric(peak - date_min) + 1
+  n_after <- as.numeric(end - peak)
+  mass <- c(
+    sum(exp(r[1] * (seq_len(n_before) - 1))),
+    exp(r[1] * (n_before - 1)) * sum(exp(r[2] * seq_len(n_after)))
+  )
+  n <- round(6000 * mass / sum(mass))
+  sides <- Map(function(n, from, to, rate) {
+    return(simulate_chronodist(
+      n, delays,
+      mean = truth[1:2], sd = c(3, 4), start = from, end = to,
+      growth = rate, prop_missing = c(onset = 0.7, report = 0.1, hosp = 0.2),
+      prob_error = 0.05, obs_time = obs_time, date_min = date_min,
+      max_delay = 30
+    ))
+  }, n, c(date_min, peak + 1), c(peak, end), r)
+  observed <- rbind(sides[[1]]$observed, sides[[2]]$observed)
+  true <- rbind(sides[[1]]$true, sides[[2]]$true)
+  # Select people by report date, as a line list of reported cases is.
+  reported <- which(true$report >= start & true$report <= end)
+  rows <- sort(sample(reported, 400))
+  observed <- observed[rows, ]
+  observed$id <- seq_along(rows)
+  # Where each person's first recorded date falls in the reporting period.
+  first <- do.call(pmin, c(observed[c("onset", "report", "hosp")],
+    na.rm = TRUE
+  ))
+  when <- rep("other", length(first))
+  when[first > end - 14] <- "last two weeks"
+  when[abs(first - peak) <= 7] <- "middle two weeks"
+  when[first < start + 14] <- "first two weeks"
+  return(list(observed = observed, onset = true$onset[rows], when = when))
+}
+sims <- Map(simulate_phase, growth, seq_along(growth))
+```
+
+Selecting on report date gives each line list a smooth edge in onsets rather than a sharp one.
+Each person is also labelled by when their first date was recorded, to look at bias near the peak and the end.
+
+```{r onset-helper}
+# Average error of imputed onsets in each draw, overall and by window, from
+# a people by draws matrix of errors.
+onset_error <- function(err, when) {
+  groups <- c("all", "first two weeks", "middle two weeks", "last two weeks")
+  out <- lapply(groups, function(g) {
+    rows <- if (g == "all") TRUE else when == g
+    return(data.frame(
+      window = g, .draw = seq_len(ncol(err)),
+      error = colMeans(err[rows, , drop = FALSE])
+    ))
+  })
+  return(do.call(rbind, out))
+}
+```
+
+# Fits
+
+We fit `chronodist` with each root-date prior: flat (`"uniform"`), exponential growth at an estimated rate (`"expgrowth"`) and a smooth curve (`"curve"`).
+We fit `chronofix` with the same delay families and the same range of dates.
+Each fit runs one chain on one core.
+
+```{r fit-chronodist}
+fit_chronodist <- function(sim, primary) {
+  model_data <- as_epidist_chronodist_model(
+    sim$observed, delays,
+    obs_time = obs_time, date_min = date_min, max_delay = 30,
+    pmiss_by_event = TRUE, primary = primary, id = "id"
+  )
+  fit <- epidist::epidist(
+    model_data,
+    formula = brms::bf(mu ~ 1), family = Gamma(link = "log"),
+    backend = "cmdstanr", chains = 1, cores = 1, seed = 1, refresh = 0
+  )
+  dd <- chronodist_delay_draws(fit)
+  pd <- chronodist_prob_draws(fit)
+  # Error of each imputed onset in each draw.
+  dates <- chronodist_date_draws(fit, model_data, ndraws = 400)
+  dates <- dates[dates$event == "onset" & is.na(dates$recorded), ]
+  dates$error <- as.numeric(dates$date - sim$onset[dates$id])
+  err <- tapply(dates$error, list(dates$id, dates$.draw), mean)
+  ids <- as.integer(rownames(err))
+  root <- NULL
+  if (primary == "curve") {
+    rd <- chronodist_root_draws(fit, ndraws = 400)
+    qs <- tapply(rd$prior, rd$date, stats::quantile, c(0.05, 0.5, 0.95))
+    root <- data.frame(
+      date = as.Date(names(qs)), lower = sapply(qs, `[`, 1),
+      median = sapply(qs, `[`, 2), upper = sapply(qs, `[`, 3)
+    )
+  }
+  conv <- posterior::summarise_draws(
+    posterior::subset_draws(
+      posterior::as_draws_df(fit), "^b_",
+      regex = TRUE
+    ),
+    "rhat", "ess_bulk"
+  )
+  return(list(
+    estimates = data.frame(
+      quantity = rep(names(truth), each = nrow(pd)),
+      value = c(
+        dd$mean[dd$delay == "onset to report"],
+        dd$mean[dd$delay == "onset to hosp"], pd$pmissonset, pd$perror
+      )
+    ),
+    onset = onset_error(err, sim$when[ids]),
+    curve = root,
+    seconds = sum(rstan::get_elapsed_time(fit$fit)),
+    rhat = max(conv$rhat), ess = min(conv$ess_bulk),
+    divergent = sum(brms::nuts_params(fit, pars = "divergent__")$Value)
+  ))
+}
+```
+
+```{r fit-chronofix}
+fit_chronofix <- function(sim) {
+  events <- c("onset", "report", "hosp")
+  cf_data <- data.frame(
+    row_id = sim$observed$id, group = "all", stringsAsFactors = FALSE
+  )
+  for (e in events) cf_data[[e]] <- format(sim$observed[[e]])
+  cf_data[events][cf_data[events] == "NA"] <- NA
+  cf_data <- chronofix::chronofix_prepare_data(cf_data, id = "row_id")
+  steps <- 10000
+  control <- chronofix::chronofix_mcmc_control(
+    n_steps = steps, burnin = steps / 4, thinning_factor = 10,
+    earliest_possible_date = date_min, latest_possible_date = obs_time
+  )
+  # The gamma priors of chronofix-analysis.
+  hyper <- chronofix::chronofix_hyperparameters(
+    gamma_shape_prior_shape = 1, gamma_shape_prior_rate = 0.1,
+    gamma_mean_prior_shape = 2, gamma_mean_prior_scale = 10
+  )
+  delay_map <- data.frame(
+    from = "onset", to = c("report", "hosp"), group = "all",
+    distribution = "gamma", stringsAsFactors = FALSE
+  )
+  set.seed(1)
+  started <- Sys.time()
+  samples <- chronofix::chronofix_mcmc(
+    cf_data, delay_map, hyper,
+    control = control
+  )
+  seconds <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  pars <- t(samples$pars)
+  no_onset <- which(is.na(sim$observed$onset))
+  onsets <- samples$augmented_data$estimated_dates[no_onset, "onset", ]
+  key <- pars[, c("delay1_mean", "delay2_mean", "prob_error")]
+  conv <- posterior::summarise_draws(
+    posterior::as_draws_matrix(key), "rhat", "ess_bulk"
+  )
+  return(list(
+    estimates = data.frame(
+      quantity = rep(names(truth)[-3], each = nrow(pars)),
+      value = c(key)
+    ),
+    onset = onset_error(
+      onsets - as.numeric(sim$onset[no_onset]), sim$when[no_onset]
+    ),
+    seconds = seconds,
+    rhat = max(conv$rhat), ess = min(conv$ess_bulk), divergent = 0
+  ))
+}
+```
+
+```{r fit-all, cache = TRUE}
+models <- c("uniform", "expgrowth", "curve", "chronofix")
+fits <- lapply(sims, function(sim) {
+  out <- lapply(models, function(m) {
+    if (m == "chronofix") {
+      return(fit_chronofix(sim))
+    }
+    return(fit_chronodist(sim, m))
+  })
+  return(stats::setNames(out, models))
+})
+# Stack one part of every fit, labelled by phase and model.
+collect <- function(part) {
+  out <- lapply(names(fits), function(p) {
+    return(do.call(rbind, lapply(models, function(m) {
+      x <- fits[[p]][[m]][[part]]
+      if (is.null(x)) {
+        return(NULL)
+      }
+      return(data.frame(phase = p, model = m, x))
+    })))
+  })
+  out <- do.call(rbind, out)
+  out$phase <- factor(out$phase, names(growth))
+  out$model <- factor(out$model, models)
+  return(out)
+}
+```
+
+# Delays and missingness
+
+```{r estimates-plot, fig.height = 5}
+est <- collect("estimates")
+est$quantity <- factor(est$quantity, names(truth))
+ggplot(est, aes(x = value, y = phase, colour = model)) +
+  geom_vline(
+    data = data.frame(
+      quantity = factor(names(truth), names(truth)), value = truth
+    ),
+    aes(xintercept = value), linetype = "dashed", colour = "grey50"
+  ) +
+  stat_pointinterval(position = position_dodge(width = 0.6)) +
+  facet_wrap(~quantity, scales = "free_x") +
+  scale_y_discrete(limits = rev) +
+  labs(x = "Posterior estimate", y = NULL, colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r estimates-numbers, include = FALSE}
+med <- stats::aggregate(value ~ phase + model + quantity, est, stats::median)
+pick <- function(q, p, m) {
+  v <- med$value[med$quantity == q & med$phase == p & med$model == m]
+  return(signif(v, 2))
+}
+```
+
+The dashed lines are the true values.
+`chronofix` does not estimate the missingness probability.
+In the growing line list, the flat prior estimates a mean onset to report delay of `r pick("onset to report", "growing", "uniform")` days in `chronodist` and `r pick("onset to report", "growing", "chronofix")` days in `chronofix`, against a truth of 5.
+The root curve estimates `r pick("onset to report", "growing", "curve")` days.
+
+# Imputed onsets
+
+The figure shows the average error of the imputed onsets in each posterior draw, in days, for everyone and by when each person's first date was recorded.
+
+```{r onset-plot, fig.height = 5}
+onset <- collect("onset")
+onset$window <- factor(onset$window, unique(onset$window))
+ggplot(onset, aes(x = error, y = phase, colour = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  stat_pointinterval(position = position_dodge(width = 0.6)) +
+  facet_wrap(~window) +
+  scale_y_discrete(limits = rev) +
+  labs(x = "Error of imputed onsets (days)", y = NULL, colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r onset-numbers, include = FALSE}
+bias <- stats::aggregate(error ~ phase + model + window, onset, mean)
+b <- function(p, m, w = "all") {
+  v <- bias$error[bias$phase == p & bias$model == m & bias$window == w]
+  return(round(v, 1))
+}
+# The mean with its 90% interval over draws.
+bi <- function(p, m, w = "all") {
+  e <- onset$error[onset$phase == p & onset$model == m & onset$window == w]
+  qs <- round(stats::quantile(e, c(0.05, 0.95)), 1)
+  return(sprintf("%s (%s to %s)", round(mean(e), 1), qs[1], qs[2]))
+}
+```
+
+With a flat prior, the average error of imputed onsets in growth is `r bi("growing", "uniform")` days in `chronodist` and `r bi("growing", "chronofix")` in `chronofix`, with 90% intervals.
+In decline it is `r bi("declining", "uniform")` and `r bi("declining", "chronofix")` days.
+The root curve gives `r bi("growing", "curve")` and `r bi("declining", "curve")` days.
+Around the peak of the peaked line list the root curve is `r b("peaked", "curve", "middle two weeks")` days out, and in its last two weeks `r b("peaked", "curve", "last two weeks")` days.
+
+# The fitted root curve
+
+The bars show the share of true onsets on each day and the line the fitted root curve, with its 90% interval.
+
+```{r curve-plot, fig.height = 3}
+root <- collect("curve")
+days <- seq(date_min, obs_time, by = "day")
+onsets <- do.call(rbind, lapply(names(sims), function(p) {
+  share <- as.numeric(table(factor(sims[[p]]$onset, days))) / 400
+  return(data.frame(phase = p, date = days, share = share))
+}))
+onsets$phase <- factor(onsets$phase, names(growth))
+ggplot(onsets, aes(x = date)) +
+  geom_col(aes(y = share), fill = "grey80", width = 1) +
+  geom_ribbon(
+    data = root, aes(ymin = lower, ymax = upper),
+    fill = "#6a4ce2", alpha = 0.3
+  ) +
+  geom_line(data = root, aes(y = median), colour = "#6a4ce2") +
+  facet_wrap(~phase, nrow = 1) +
+  labs(x = NULL, y = "Share of onsets per day") +
+  theme_minimal()
+```
+
+```{r curve-numbers, include = FALSE}
+in_peak <- function(d) d$phase == "peaked" & abs(d$date - peak) <= 3
+pk_fit <- sum(root$median[in_peak(root)])
+pk_true <- sum(onsets$share[in_peak(onsets)])
+```
+
+The curve smooths the peak.
+In the week around it the fitted curve holds `r round(100 * pk_fit)`% of onsets, against `r round(100 * pk_true)`% of the true onsets.
+For the limits of the root curve, see the [model vignette](model.html#limitations).
+
+# Computation
+
+```{r diagnostics, include = FALSE}
+conv <- do.call(rbind, lapply(names(fits), function(p) {
+  return(do.call(rbind, lapply(models, function(m) {
+    f <- fits[[p]][[m]]
+    return(data.frame(
+      phase = p, model = m, seconds = f$seconds, rhat = f$rhat, ess = f$ess,
+      divergent = f$divergent
+    ))
+  })))
+}))
+secs <- tapply(conv$seconds, conv$model, mean)
+```
+
+On average a `chronodist` fit sampled in `r round(secs[["uniform"]])` seconds with the flat prior, `r round(secs[["expgrowth"]])` with growth and `r round(secs[["curve"]])` with the root curve.
+A `chronofix` fit ran in `r round(secs[["chronofix"]] / 60)` minutes.
+Across all fits the largest R-hat was `r round(max(conv$rhat), 3)` and the smallest bulk effective sample size was `r round(min(conv$ess))`.
+The `chronodist` fits had `r sum(conv$divergent)` divergent transitions between them.
+
+# Summary
+
+- In a growing or declining epidemic, a flat root-date prior shifts imputed onsets and biases the delays that start at onset.
+- `chronofix` shows the same bias, as it also assumes a flat prior.
+- A root curve (`primary = "curve"`) removes most of it without needing case counts.
