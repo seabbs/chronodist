@@ -3,7 +3,6 @@ Charniga
 CmdStan
 Codecov
 EpiAware
-EpiNow
 Garske
 Lifecycle
 ORCID
@@ -22,6 +21,7 @@ doi
 dpar
 draw's
 epidist
+epidist's
 epidist’
 epinowcast
 eq
@@ -42,6 +42,7 @@ pcbi
 pmf
 pmfs
 postprocess
+precompiled
 primarycensored
 primarycensored’
 prior's
@@ -50,6 +51,7 @@ rfloor
 rstb
 sd
 seabbs
+smooth's
 stanvar
 th
 u
