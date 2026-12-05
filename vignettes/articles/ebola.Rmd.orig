@@ -1,0 +1,499 @@
+---
+title: "Ebola: comparing chronodist with chronofix"
+description: "Delay estimates, flagged date errors and speed on the West African Ebola line list"
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  message = FALSE,
+  warning = FALSE,
+  error = FALSE,
+  fig.width = 8,
+  fig.path = file.path("figures", "ebola-")
+)
+```
+
+This article fits `chronodist` and [chronofix](https://epic-ic.github.io/chronofix/) to the West African Ebola line list analysed in [chronofix-analysis](https://github.com/epic-ic/chronofix-analysis).
+It compares three fits: `chronodist` with its defaults, `chronodist` set up like `chronofix`, and `chronofix` itself.
+For how the models differ, see the [comparison in the model vignette](model.html#chronofix).
+
+It uses `chronodist`, `chronofix` (`remotes::install_github("epic-ic/chronofix")`), CmdStan, `ggplot2` and `tidybayes`.
+
+```{r packages}
+library(chronodist)
+library(brms)
+library(ggplot2)
+library(tidybayes)
+```
+
+# Data
+
+The line list is the supplementary data of Garske et al. (2017), compiled by the WHO Ebola Response Team.
+We download it from chronofix-analysis and filter it as chronofix-analysis does.
+Each case has up to four dates and follows one of four pathways: community or hospitalised, alive or dead.
+
+```{r data}
+url <- file.path(
+  "https://raw.githubusercontent.com/epic-ic/chronofix-analysis",
+  "3c1317d859772a83b46045efc48c47d153bdb808", "src", "ebola_fit",
+  "rstb20160308supp1.csv"
+)
+raw <- utils::read.csv(url)
+raw$row_id <- seq_len(nrow(raw))
+raw <- subset(
+  raw, EpiCaseDef == "confirmed" & !is.na(FinalStatus) & !retrospective &
+    !is.na(HospitalizedEver)
+)
+outcome <- ifelse(raw$FinalStatus == "Dead", "dead", "alive")
+hospital <- ifelse(raw$HospitalizedEver == "Yes", "hospitalised", "community")
+ebola <- data.frame(
+  row_id = raw$row_id, country = raw$Country,
+  pathway = paste(hospital, outcome, sep = "-"), outcome = outcome,
+  onset = as.Date(raw$DateOnset), case_report = as.Date(raw$DateReport),
+  hospitalisation = as.Date(raw$DateHospitalCurrentAdmit),
+  outcome_report = as.Date(raw$DateOutcomeComp),
+  stringsAsFactors = FALSE
+)
+ebola$outcome_report[ebola$pathway == "community-alive"] <- NA
+events <- c("onset", "case_report", "hospitalisation", "outcome_report")
+ebola <- ebola[rowSums(!is.na(ebola[events])) > 0, ]
+
+# A sample within pathway, so each pathway keeps its share of cases.
+sample_cases <- function(n, seed = 20161208) {
+  set.seed(seed)
+  rows <- unlist(lapply(split(seq_len(nrow(ebola)), ebola$pathway), \(i) {
+    return(i[sample.int(length(i), round(n * length(i) / nrow(ebola)))])
+  }))
+  return(ebola[sort(rows), ])
+}
+cases <- sample_cases(500)
+```
+
+We use `r nrow(cases)` of the `r nrow(ebola)` cases, as fitting `chronofix` to all of them takes hours.
+
+# Model
+
+chronofix-analysis gives each pathway its own copy of every delay.
+`chronodist` defines each delay once and puts pathway differences in the formula.
+
+```{r model}
+hosp <- c("hospitalised-alive", "hospitalised-dead")
+delays <- chronodist_delays(
+  from = c("onset", "onset", "hospitalisation", "onset"),
+  to = c("case_report", "hospitalisation", "outcome_report", "outcome_report"),
+  pathway = list(
+    c("community-alive", "community-dead", hosp), hosp, hosp,
+    "community-dead"
+  ),
+  family = "gamma",
+  name = c("report", "hosp", "outcome", "death")
+)
+formula <- bf(
+  mu ~ 0 + pathway, shape ~ 0 + pathway,
+  muhosp ~ 0 + outcome, shapehosp ~ 0 + outcome,
+  muoutcome ~ 0 + outcome, shapeoutcome ~ 0 + outcome,
+  mudeath ~ 1, shapedeath ~ 1,
+  perror ~ 1
+)
+# `0 + x` terms have flat priors by default.
+prior <- c(
+  prior(normal(2, 1), class = "b"),
+  prior(normal(1, 1), class = "b", dpar = "shape"),
+  prior(normal(2, 1), class = "b", dpar = "muhosp"),
+  prior(normal(1, 1), class = "b", dpar = "shapehosp"),
+  prior(normal(2, 1), class = "b", dpar = "muoutcome"),
+  prior(normal(1, 1), class = "b", dpar = "shapeoutcome")
+)
+```
+
+The three fits are:
+
+- *chronodist*: the defaults, with a smooth curve over calendar time as the prior on each onset date;
+- *chronodist, flat prior*: a flat prior on onset dates and wrong dates from 15 days before the earliest date, as in `chronofix`;
+- *chronofix*: the settings of chronofix-analysis.
+
+None of them models right truncation.
+Each runs one chain on one core.
+
+```{r fit-functions}
+fit_chronodist <- function(cases, ...) {
+  model_data <- as_epidist_chronodist_model(
+    cases, delays,
+    pathway = "pathway", max_delay = 60, id = "row_id", ...
+  )
+  fit <- epidist::epidist(
+    model_data,
+    formula = formula, family = Gamma(link = "log"), prior = prior,
+    backend = "cmdstanr", chains = 1, cores = 1, iter = 1000, seed = 1,
+    refresh = 0
+  )
+  attr(fit, "data") <- model_data
+  attr(fit, "seconds") <- sum(rstan::get_elapsed_time(fit$fit))
+  return(fit)
+}
+
+fit_chronofix <- function(cases) {
+  cf_data <- data.frame(
+    row_id = cases$row_id, group = cases$pathway, stringsAsFactors = FALSE
+  )
+  for (e in events) cf_data[[e]] <- format(cases[[e]])
+  cf_data[events][cf_data[events] == "NA"] <- NA
+  cf_data <- chronofix::chronofix_prepare_data(cf_data, id = "row_id")
+  delay_map <- data.frame(
+    from = rep(c("onset", "onset", "hospitalisation"), c(5, 2, 2)),
+    to = c(
+      rep("case_report", 4), "outcome_report", rep("hospitalisation", 2),
+      rep("outcome_report", 2)
+    ),
+    group = c(
+      "community-alive", "community-dead", hosp, "community-dead", hosp,
+      hosp
+    ),
+    distribution = "gamma", stringsAsFactors = FALSE
+  )
+  control <- chronofix::chronofix_mcmc_control(
+    n_steps = 6000, burnin = 2000, thinning_factor = 8, date_buffer = 15
+  )
+  hyper <- chronofix::chronofix_hyperparameters(
+    gamma_shape_prior_shape = 1, gamma_shape_prior_rate = 0.1,
+    gamma_mean_prior_shape = 2, gamma_mean_prior_scale = 10
+  )
+  set.seed(1)
+  started <- Sys.time()
+  fit <- chronofix::chronofix_mcmc(cf_data, delay_map, hyper,
+    control = control
+  )
+  attr(fit, "seconds") <- as.numeric(
+    difftime(Sys.time(), started, units = "secs")
+  )
+  return(fit)
+}
+```
+
+```{r fit, cache = TRUE}
+first_date <- min(do.call(c, cases[events]), na.rm = TRUE)
+fits <- list(
+  # The root curve is to become the default.
+  chronodist = fit_chronodist(cases, primary = "curve"),
+  "chronodist, flat prior" = fit_chronodist(
+    cases,
+    primary = "uniform", date_min = first_date - 15
+  ),
+  chronofix = fit_chronofix(cases)
+)
+```
+
+# Delay estimates
+
+```{r draws, include = FALSE}
+# Draws of each delay's mean by pathway, for the pathways it applies to.
+delay_draws <- function(fit) {
+  if (inherits(fit, "chronofix_mcmc_samples")) {
+    pars <- t(fit$pars)
+    dm <- fit$delay_map
+    return(do.call(rbind, lapply(seq_len(nrow(dm)), function(i) {
+      return(data.frame(
+        .draw = seq_len(nrow(pars)), delay = paste(dm$from[i], "to", dm$to[i]),
+        pathway = dm$group[i], mean = pars[, paste0("delay", i, "_mean")],
+        stringsAsFactors = FALSE
+      ))
+    })))
+  }
+  model_data <- attr(fit, "data")
+  rows <- model_data[match(unique(model_data$pathway), model_data$pathway), ]
+  dd <- chronodist_delay_draws(fit, newdata = rows)
+  dd$pathway <- rows$pathway[dd$.row]
+  k <- match(dd$delay, paste(delays$from, "to", delays$to))
+  applies <- mapply(\(k, p) p %in% delays$pathway[[k]], k, dd$pathway)
+  return(dd[applies, c(".draw", "delay", "pathway", "mean")])
+}
+draws <- do.call(rbind, lapply(names(fits), function(m) {
+  return(data.frame(model = m, delay_draws(fits[[m]])))
+}))
+draws$model <- factor(draws$model, names(fits))
+label <- function(x) {
+  x <- gsub("-", ", ", gsub("_", " ", x, fixed = TRUE), fixed = TRUE)
+  return(paste0(toupper(substring(x, 1, 1)), substring(x, 2)))
+}
+```
+
+```{r delay-plot, fig.height = 7}
+ggplot(draws, aes(x = mean, y = label(pathway), colour = model)) +
+  stat_pointinterval(position = position_dodge(width = 0.6)) +
+  facet_wrap(~ label(delay), ncol = 1, scales = "free") +
+  scale_y_discrete(limits = rev) +
+  labs(x = "Mean delay (days)", y = NULL, colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r perror, include = FALSE}
+perror <- c(
+  sapply(fits[1:2], \(f) median(chronodist_prob_draws(f)$perror)),
+  chronofix = median(fits$chronofix$pars["prob_error", ])
+)
+```
+
+The figure shows the posterior median and 66% and 95% intervals of each delay's mean.
+The fits differ most for onset to outcome report in community deaths, where some recorded delays are several months long.
+`chronodist` truncates delays at 60 days, so it explains these as errors, while `chronofix` lengthens the delay.
+The median probability that a recorded date is wrong is `r signif(perror[1], 2)`, `r signif(perror[2], 2)` and `r signif(perror[3], 2)` in the three fits.
+The fits treat unrecorded dates as missing at random, so they estimate no missingness probability.
+
+# Flagged errors and imputed onsets
+
+Each fit gives the posterior probability that each recorded date is wrong.
+
+```{r flags-plot, fig.height = 3.5}
+cf_error <- rowMeans(
+  fits$chronofix$augmented_data$error_indicators,
+  dims = 2
+)
+flags <- do.call(rbind, lapply(names(fits)[1:2], function(m) {
+  d <- chronodist_dates(fits[[m]], attr(fits[[m]], "data"), ndraws = 200)
+  d <- d[!is.na(d$recorded), ]
+  return(data.frame(
+    model = m, event = d$event, p_error = d$p_error,
+    p_error_cf = cf_error[cbind(as.character(d$id), d$event)],
+    stringsAsFactors = FALSE
+  ))
+}))
+ggplot(flags, aes(x = p_error_cf, y = p_error, colour = model)) +
+  geom_abline(linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.4) +
+  facet_wrap(~ label(event), nrow = 1) +
+  coord_equal() +
+  labs(x = "P(error), chronofix", y = "P(error), chronodist", colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r flags-agree, include = FALSE}
+flagged <- tapply(flags$p_error >= 0.5, flags$model, sum)
+flagged_cf <- sum(flags$p_error_cf[flags$model == "chronodist"] >= 0.5)
+```
+
+At a probability of at least 0.5, the fits flag `r flagged[["chronodist"]]`, `r flagged[["chronodist, flat prior"]]` and `r flagged_cf` of `r sum(flags$model == "chronodist")` recorded dates.
+
+The next figure shows, for each case with no onset date, the posterior mean of its imputed onset over draws, as days before the case's first recorded date.
+
+```{r onset-plot, fig.height = 3.5}
+first <- do.call(pmin, c(cases[events[-1]], na.rm = TRUE))
+no_onset <- which(is.na(cases$onset))
+cf_onset <- fits$chronofix$augmented_data$estimated_dates[
+  as.character(cases$row_id[no_onset]), "onset",
+]
+imputed <- data.frame(
+  model = "chronofix", first = first[no_onset],
+  onset = rowMeans(cf_onset) - as.numeric(first[no_onset]),
+  stringsAsFactors = FALSE
+)
+for (m in names(fits)[1:2]) {
+  d <- chronodist_date_draws(fits[[m]], attr(fits[[m]], "data"), ndraws = 200)
+  d <- d[d$event == "onset" & is.na(d$recorded), ]
+  mean_onset <- tapply(as.numeric(d$date), d$id, mean)
+  i <- match(cases$row_id[no_onset], as.integer(names(mean_onset)))
+  imputed <- rbind(imputed, data.frame(
+    model = m, first = first[no_onset],
+    onset = mean_onset[i] - as.numeric(first[no_onset]),
+    stringsAsFactors = FALSE
+  ))
+}
+imputed$model <- factor(imputed$model, names(fits))
+ggplot(imputed, aes(x = first, y = -onset, colour = model)) +
+  geom_point() +
+  labs(
+    x = "First recorded date", y = "Days from imputed onset",
+    colour = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r onset-numbers, include = FALSE}
+gap <- tapply(-imputed$onset, imputed$model, mean)
+```
+
+On average the imputed onset falls `r round(gap[["chronodist"]], 1)`, `r round(gap[["chronodist, flat prior"]], 1)` and `r round(gap[["chronofix"]], 1)` days before the first recorded date.
+The flat prior assumes onsets are as likely on every day, while the root curve follows the rise and fall of the epidemic.
+The [growth-rate article](growth-rates.html) shows on simulated data that a flat prior, in `chronodist` and in `chronofix`, places onsets too early while incidence grows and too late while it falls.
+
+# Speed
+
+We measure speed as the smallest bulk effective sample size (ESS) of the delay parameters, divided by the time each fit took, warm-up included.
+We fit the flat-prior `chronodist` and `chronofix` to `r knitr::combine_words(c(250, 500, 1000, 2000))` cases.
+The root curve is slow to fit on a long line list, so we fit it to 500 cases only.
+
+```{r scaling, cache = TRUE}
+ess_per_second <- function(fit) {
+  if (inherits(fit, "chronofix_mcmc_samples")) {
+    pars <- t(fit$pars)
+    pars <- pars[, grepl("^delay[0-9]+_(mean|shape)$", colnames(pars))]
+    ess <- apply(pars, 2, posterior::ess_bulk)
+  } else {
+    d <- posterior::as_draws_df(fit)
+    ess <- posterior::summarise_draws(
+      posterior::subset_draws(d, "^b_(mu|shape)", regex = TRUE),
+      "ess_bulk"
+    )$ess_bulk
+  }
+  return(min(ess) / attr(fit, "seconds"))
+}
+speed_of <- function(fits, n) {
+  return(data.frame(
+    model = names(fits), n = n,
+    seconds = sapply(fits, attr, "seconds"),
+    ess_per_s = sapply(fits, ess_per_second)
+  ))
+}
+speed <- speed_of(fits, nrow(cases))
+for (n in c(250, 1000, 2000)) {
+  sub <- sample_cases(n)
+  more <- list(
+    "chronodist, flat prior" = fit_chronodist(
+      sub,
+      primary = "uniform",
+      date_min = min(do.call(c, sub[events]), na.rm = TRUE) - 15
+    ),
+    chronofix = fit_chronofix(sub)
+  )
+  speed <- rbind(speed, speed_of(more, nrow(sub)))
+}
+```
+
+```{r scaling-plot, fig.height = 3.5}
+speed_long <- rbind(
+  data.frame(speed[c("model", "n")],
+    what = "Run time (seconds)",
+    value = speed$seconds, stringsAsFactors = FALSE
+  ),
+  data.frame(speed[c("model", "n")],
+    what = "Minimum bulk ESS per second",
+    value = speed$ess_per_s, stringsAsFactors = FALSE
+  )
+)
+speed_long$model <- factor(speed_long$model, names(fits))
+ggplot(speed_long, aes(x = n, y = value, colour = model)) +
+  geom_line() +
+  geom_point() +
+  scale_x_log10() +
+  scale_y_log10() +
+  facet_wrap(~what, scales = "free_y") +
+  labs(x = "Cases in the line list", y = NULL, colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r ratio, include = FALSE}
+at <- function(m, n = 500, what = "ess_per_s") {
+  return(speed[[what]][speed$model == m & speed$n == n])
+}
+flat <- speed[speed$model == "chronodist, flat prior", ]
+cf <- speed[speed$model == "chronofix", ]
+ratio <- flat$ess_per_s / cf$ess_per_s[match(flat$n, cf$n)]
+# Convergence of the chronodist fits.
+cd_fits <- list(fits[[1]], fits[[2]])
+conv <- sapply(cd_fits, function(f) {
+  rhat <- posterior::summarise_draws(
+    posterior::subset_draws(posterior::as_draws_df(f), "^b_", regex = TRUE),
+    "rhat"
+  )$rhat
+  divergent <- sum(brms::nuts_params(f, pars = "divergent__")$Value)
+  return(c(rhat = max(rhat), divergent = divergent))
+})
+```
+
+With 500 cases the fits took `r round(at("chronodist", what = "seconds"))`, `r round(at("chronodist, flat prior", what = "seconds"))` and `r round(at("chronofix", what = "seconds"))` seconds.
+Across these sizes the flat-prior `chronodist` gave `r round(min(ratio))` to `r round(max(ratio))` times the ESS per second of `chronofix`, and the root curve `r round(at("chronodist") / at("chronofix"))` times at 500 cases.
+The two `chronodist` fits to 500 cases had a largest R-hat of `r round(max(conv["rhat", ]), 3)` and `r sum(conv["divergent", ])` divergent transitions.
+`chronofix` updates every case's dates at each step, so its cost grows with the number of cases.
+`chronodist` sums over the dates of each unique pattern of recorded dates, and the number of patterns grows more slowly.
+
+# Delays over time and by country
+
+Any delay parameter takes a `brms` formula.
+Here the log mean of onset to hospitalisation has a smooth over the week of each case's first recorded date and an effect for each country, as in the `epidist` [Ebola vignette](https://epidist.epinowcast.org/articles/ebola.html).
+
+```{r covariates, cache = TRUE}
+recorded <- do.call(pmin, c(cases[events], na.rm = TRUE))
+cases$week <- as.numeric(recorded - min(recorded)) %/% 7
+cases$country <- factor(cases$country)
+cov_formula <- bf(
+  mu ~ 0 + pathway, shape ~ 0 + pathway,
+  muhosp ~ 0 + outcome + country + s(week, k = 5), shapehosp ~ 0 + outcome,
+  muoutcome ~ 0 + outcome, shapeoutcome ~ 0 + outcome,
+  mudeath ~ 1, shapedeath ~ 1,
+  perror ~ 1
+)
+# Country effects are contrasts with Guinea, so centre them on no change.
+cov_prior <- c(prior, prior(normal(0, 0.5),
+  class = "b", dpar = "muhosp", coef = "countryLiberia"
+), prior(normal(0, 0.5),
+  class = "b", dpar = "muhosp", coef = "countrySierraLeone"
+))
+cov_data <- as_epidist_chronodist_model(
+  cases, delays,
+  pathway = "pathway", max_delay = 60, id = "row_id", primary = "curve"
+)
+cov_fit <- epidist::epidist(
+  cov_data,
+  formula = cov_formula, family = Gamma(link = "log"), prior = cov_prior,
+  backend = "cmdstanr", chains = 1, cores = 1, iter = 1000, seed = 1,
+  refresh = 0
+)
+```
+
+```{r covariates-plot, fig.height = 3.5}
+weeks <- seq(0, max(cases$week))
+nd <- cov_data[rep(
+  match("hospitalised-alive", cov_data$pathway),
+  length(weeks) * 3
+), ]
+nd$week <- rep(weeks, 3)
+nd$country <- factor(
+  rep(levels(cases$country), each = length(weeks)), levels(cases$country)
+)
+dd <- chronodist_delay_draws(cov_fit, newdata = nd, ndraws = 200)
+dd <- dd[dd$delay == "onset to hospitalisation", ]
+dd$date <- min(recorded) + 7 * nd$week[dd$.row]
+dd$country <- nd$country[dd$.row]
+ggplot(dd, aes(x = date, y = mean, fill = country, colour = country)) +
+  stat_lineribbon(.width = 0.9, alpha = 0.3) +
+  labs(
+    x = "Week of first recorded date",
+    y = "Mean onset to hospitalisation (days)", fill = NULL, colour = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r covariates-conv, include = FALSE}
+cov_rhat <- max(posterior::summarise_draws(
+  posterior::subset_draws(posterior::as_draws_df(cov_fit), "^b_", regex = TRUE),
+  "rhat"
+)$rhat)
+cov_div <- sum(brms::nuts_params(cov_fit, pars = "divergent__")$Value)
+```
+
+The figure shows the mean delay for hospitalised cases who survived, with its 90% interval.
+The fit had a largest R-hat of `r round(cov_rhat, 3)` and `r cov_div` divergent transitions.
+The same `brms` formulas work in `chronodist` as in `epidist`.
+
+# Going further
+
+- The `epidist` [Ebola vignette](https://epidist.epinowcast.org/articles/ebola.html) for more on covariates such as sex and location, and delays that change over time.
+- The [real-time article](real-time.html) for right truncation and nowcasting.
+- The [growth-rate article](growth-rates.html) for the prior on onset dates.
+- The [model vignette](model.html) for the likelihood.
+- The `epidist` [FAQ](https://epidist.epinowcast.org/articles/faq.html) and [approximate inference vignette](https://epidist.epinowcast.org/articles/approx-inference.html) for fitting questions and faster fits.
+
+# Acknowledgements
+
+The data are from Garske et al. (2017), the WHO Ebola Response Team and the ministries of health of Guinea, Liberia and Sierra Leone who collected them.
+The data selection, model structure and `chronofix` settings are those of [chronofix-analysis](https://github.com/epic-ic/chronofix-analysis) (MIT licence) and [chronofix](https://github.com/epic-ic/chronofix) by Ed Knock and Rebecca Nash.
+
+# References
+
+- Garske T, et al. (2017). Heterogeneities in the case fatality ratio in the West African Ebola outbreak 2013-2016. *Philosophical Transactions of the Royal Society B* 372: 20160308. [doi:10.1098/rstb.2016.0308](https://doi.org/10.1098/rstb.2016.0308).
