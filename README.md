@@ -93,10 +93,10 @@ Replace `main` with the commit or tag you need.
 Installing CmdStan (optional)
 </summary>
 
-`chronodist` fits its models with `brms` through `epidist`. We recommend
-the `cmdstanr` backend, which needs
-[CmdStan](https://mc-stan.org/users/interfaces/cmdstan) and a working
-C++ toolchain. See the [*Getting started with
+`chronodist` fits its models with `brms` through `epidist`. The default
+`rstan` backend needs no further setup. The faster `cmdstanr` backend
+needs [CmdStan](https://mc-stan.org/users/interfaces/cmdstan) and a
+working C++ toolchain. See the [*Getting started with
 `cmdstanr`*](https://mc-stan.org/cmdstanr/articles/cmdstanr.html)
 vignette for details. The brief version is:
 
@@ -138,6 +138,27 @@ The [epinowcast community forum](https://community.epinowcast.org/) has
 areas for [questions and
 answers](https://community.epinowcast.org/c/interface/15) and [new
 methods and tools](https://community.epinowcast.org/c/projects/11).
+
+</details>
+
+<details>
+
+<summary>
+
+Related packages
+</summary>
+
+- [`epidist`](https://epidist.epinowcast.org/) estimates delays from
+  line lists without date errors. `chronodist` extends it.
+- [`primarycensored`](https://primarycensored.epinowcast.org/) provides
+  the censored delay distributions `chronodist` uses.
+- [`cfrnow`](https://github.com/epiforecasts/cfrnow) estimates the case
+  fatality risk in real time with `epidist`.
+- [`epinowcast`](https://package.epinowcast.org/) and
+  [`EpiNow2`](https://epiforecasts.io/EpiNow2/) nowcast incidence and
+  estimate reproduction numbers from counts.
+- [EpiAware](https://epiaware.org/) builds composable models in Julia,
+  for when you need more flexibility than these packages give.
 
 </details>
 
