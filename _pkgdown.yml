@@ -22,6 +22,8 @@ navbar:
         href: null
       - text: Ebola line list compared with chronofix
         href: articles/ebola.html
+      - text: Ebola delays over time and by country
+        href: articles/ebola-covariates.html
       - text: Real-time delays during the Ebola epidemic
         href: articles/real-time.html
     reference:
@@ -51,6 +53,7 @@ articles:
   navbar: ~
   contents:
   - articles/ebola
+  - articles/ebola-covariates
   - articles/real-time
 
 reference:

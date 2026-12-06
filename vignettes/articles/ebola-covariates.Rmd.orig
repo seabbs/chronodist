@@ -1,0 +1,277 @@
+---
+title: "Ebola: delays over time and by country"
+description: "A delay that changes with calendar time and differs between countries, fitted with brms formulas on the West African Ebola line list"
+output:
+  bookdown::html_vignette2:
+    fig_caption: yes
+    code_folding: show
+    number_sections: true
+pkgdown:
+  as_is: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  message = FALSE,
+  warning = FALSE,
+  error = FALSE,
+  fig.width = 8,
+  fig.path = file.path("figures", "ebola-covariates-")
+)
+```
+
+# Introduction
+
+## What are we going to do in this article
+
+1. Load 500 cases from the West African Ebola line list of the [Ebola article](ebola.html).
+2. Give the log mean of onset to hospitalisation a smooth over time and an effect for each country.
+3. Plot the mean delay by country and period.
+
+## What you will learn
+
+- How to give any delay parameter a `brms` formula with smooths and covariates.
+- Why coarse covariates keep a `chronodist` fit fast.
+
+## What might I need to know before starting
+
+Read the [getting started article](chronodist.html) and the [Ebola article](ebola.html), which uses the same data and delays.
+
+## Packages used in this article
+
+```{r packages}
+library(chronodist)
+library(epidist)
+library(brms)
+library(posterior)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(tidybayes)
+```
+
+# Data
+
+The line list is the supplementary data of Garske et al. (2017), compiled by the WHO Ebola Response Team.
+We download it from chronofix-analysis, filter it as chronofix-analysis does and sample 500 cases within pathway, as in the [Ebola article](ebola.html).
+Time is the two-month period of each case's earliest recorded date, usually the onset.
+
+<details><summary>Click to expand for code to download and prepare the line list</summary>
+
+```{r data}
+url <- file.path(
+  "https://raw.githubusercontent.com/epic-ic/chronofix-analysis",
+  "3c1317d859772a83b46045efc48c47d153bdb808", "src", "ebola_fit",
+  "rstb20160308supp1.csv"
+)
+events <- c("onset", "case_report", "hospitalisation", "outcome_report")
+ebola <- read.csv(url) |>
+  mutate(row_id = row_number()) |>
+  filter(
+    EpiCaseDef == "confirmed", !is.na(FinalStatus), !retrospective,
+    !is.na(HospitalizedEver)
+  ) |>
+  transmute(
+    row_id,
+    country = Country,
+    outcome = if_else(FinalStatus == "Dead", "dead", "alive"),
+    pathway = paste(
+      if_else(HospitalizedEver == "Yes", "hospitalised", "community"),
+      outcome,
+      sep = "-"
+    ),
+    onset = as.Date(DateOnset),
+    case_report = as.Date(DateReport),
+    hospitalisation = as.Date(DateHospitalCurrentAdmit),
+    outcome_report = as.Date(DateOutcomeComp)
+  ) |>
+  mutate(
+    outcome_report = if_else(
+      pathway == "community-alive", as.Date(NA), outcome_report
+    )
+  ) |>
+  filter(if_any(all_of(events), \(x) !is.na(x)))
+
+# A sample within pathway, so each pathway keeps its share of cases.
+set.seed(20161208)
+rows <- split(seq_len(nrow(ebola)), ebola$pathway) |>
+  map(\(i) i[sample.int(length(i), round(500 * length(i) / nrow(ebola)))]) |>
+  unlist()
+# Two-month periods keep the number of delay strata small.
+cases <- ebola |>
+  slice(sort(rows)) |>
+  mutate(
+    recorded = reduce(pick(all_of(events)), pmin, na.rm = TRUE),
+    period = as.numeric(recorded - min(recorded)) %/% 56,
+    country = factor(country)
+  )
+```
+
+</details>
+
+# Model
+
+The delays are those of the [Ebola article](ebola.html#model).
+
+```{r delays}
+hosp <- c("hospitalised-alive", "hospitalised-dead")
+delays <- chronodist_delays(
+  from = c("onset", "onset", "hospitalisation", "onset"),
+  to = c("case_report", "hospitalisation", "outcome_report", "outcome_report"),
+  pathway = list(
+    c("community-alive", "community-dead", hosp), hosp, hosp,
+    "community-dead"
+  ),
+  name = c("report", "hosp", "outcome", "death")
+)
+```
+
+Any delay parameter takes a `brms` formula.
+Here the log mean of onset to hospitalisation has a smooth over period and an effect for each country, as in the `epidist` [Ebola vignette](https://epidist.epinowcast.org/articles/ebola.html).
+The other delays differ by pathway or outcome only, as in the Ebola article.
+
+```{r formula}
+formula <- bf(
+  mu ~ 0 + pathway, shape ~ 0 + pathway,
+  muhosp ~ 0 + outcome + country + s(period, k = 4), shapehosp ~ 0 + outcome,
+  muoutcome ~ 0 + outcome, shapeoutcome ~ 0 + outcome,
+  mudeath ~ 1, shapedeath ~ 1,
+  perror ~ 1
+)
+```
+
+Each distinct value of a covariate adds a set of delay distributions to compute, so coarse periods keep the fit fast.
+
+<details><summary>Click to expand for code to set the priors</summary>
+
+```{r priors}
+# `0 + x` terms have flat priors by default. Country effects are contrasts
+# with Guinea, so centre them on no change.
+prior <- c(
+  prior(normal(2, 1), class = "b"),
+  prior(normal(1, 1), class = "b", dpar = "shape"),
+  prior(normal(2, 1), class = "b", dpar = "muhosp"),
+  prior(normal(1, 1), class = "b", dpar = "shapehosp"),
+  prior(normal(2, 1), class = "b", dpar = "muoutcome"),
+  prior(normal(1, 1), class = "b", dpar = "shapeoutcome"),
+  prior(normal(0, 0.5),
+    class = "b", dpar = "muhosp", coef = "countryLiberia"
+  ),
+  prior(normal(0, 0.5),
+    class = "b", dpar = "muhosp", coef = "countrySierraLeone"
+  )
+)
+```
+
+</details>
+
+# Fit
+
+As in the Ebola article, `obs_time = Inf` turns off right truncation, so an unrecorded date is missing.
+
+```{r fit, results = "hide"}
+model_data <- as_epidist_chronodist_model(
+  cases, delays,
+  pathway = "pathway", obs_time = Inf, max_delay = 60, id = "row_id"
+)
+fit <- epidist(
+  model_data,
+  formula = formula, family = Gamma(link = "log"), prior = prior,
+  backend = "cmdstanr", chains = 2, cores = 2, iter = 1000, seed = 1,
+  refresh = 0, silent = 2
+)
+```
+
+```{r convergence, include = FALSE}
+rhat <- fit |>
+  as_draws_df() |>
+  subset_draws("^b_", regex = TRUE) |>
+  summarise_draws("rhat") |>
+  pull(rhat) |>
+  max(na.rm = TRUE)
+divergent <- nuts_params(fit, pars = "divergent__") |>
+  pull(Value) |>
+  sum()
+```
+
+The fit had a largest R-hat of `r round(rhat, 3)` and `r divergent` divergent transitions.
+
+# Delays over time and by country
+
+`chronodist_delay_draws()` gives draws of each delay at the rows of `newdata`.
+We ask for hospitalised survivors in each country and period.
+
+<details><summary>Click to expand for code to plot the delays over time</summary>
+
+```{r delay-draws}
+strata <- expand_grid(
+  country = factor(levels(cases$country), levels(cases$country)),
+  period = seq(0, max(cases$period))
+)
+newdata <- model_data |>
+  filter(pathway == "hospitalised-alive") |>
+  slice(rep(1, nrow(strata))) |>
+  mutate(period = strata$period, country = strata$country)
+draws <- chronodist_delay_draws(fit, newdata = newdata, ndraws = 200) |>
+  filter(delay == "onset to hospitalisation") |>
+  mutate(date = min(cases$recorded) + 56 * period)
+p_covariates <- ggplot(
+  draws, aes(x = date, y = mean, fill = country, colour = country)
+) +
+  stat_lineribbon(.width = 0.9, alpha = 0.3) +
+  labs(
+    x = "Start of two-month period of earliest recorded date",
+    y = "Mean onset to hospitalisation (days)", fill = NULL, colour = NULL
+  ) +
+  scale_colour_epidist() +
+  theme_epidist()
+```
+
+</details>
+
+```{r covariates-plot, fig.height = 3.5, fig.cap = "Mean onset to hospitalisation delay of hospitalised cases who survived, by country and two-month period, with 90% credible intervals."}
+p_covariates
+```
+
+```{r numbers, include = FALSE}
+summ <- draws |>
+  group_by(country, period) |>
+  median_qi(mean, .width = 0.9) |>
+  ungroup()
+at <- function(cntry, p) {
+  x <- filter(summ, country == cntry, period == p)
+  return(sprintf(
+    "%.1f (90%% interval %.1f to %.1f)", x$mean, x$.lower, x$.upper
+  ))
+}
+# The period with the most cases.
+busiest <- cases |>
+  count(period) |>
+  slice_max(n, n = 1, with_ties = FALSE) |>
+  pull(period)
+busiest_start <- format(min(cases$recorded) + 56 * busiest, "%B %Y")
+```
+
+Figure \@ref(fig:covariates-plot) shows the mean delay for hospitalised cases who survived.
+In the period with the most cases, from `r busiest_start`, it is `r at("Guinea", busiest)` days in Guinea, `r at("Liberia", busiest)` in Liberia and `r at("Sierra Leone", busiest)` in Sierra Leone.
+The first and last periods hold few cases.
+The same `brms` formulas work in `chronodist` as in `epidist`.
+
+# Going further
+
+- The `epidist` [Ebola vignette](https://epidist.epinowcast.org/articles/ebola.html) for more on covariates such as sex and location, and delays that change over time.
+- The [Ebola article](ebola.html) for the same line list fitted with `chronodist` and `chronofix`.
+- The [real-time article](real-time.html) for a delay that varies by month, fitted to the data available at each date.
+- The [model vignette](model.html) for the likelihood.
+
+# Acknowledgements
+
+The data are from Garske et al. (2017), the WHO Ebola Response Team and the ministries of health of Guinea, Liberia and Sierra Leone who collected them.
+The data selection and model structure are those of [chronofix-analysis](https://github.com/epic-ic/chronofix-analysis) (MIT licence).
+
+# References
+
+- Garske T, et al. (2017). Heterogeneities in the case fatality ratio in the West African Ebola outbreak 2013-2016. *Philosophical Transactions of the Royal Society B* 372: 20160308. [doi:10.1098/rstb.2016.0308](https://doi.org/10.1098/rstb.2016.0308).
