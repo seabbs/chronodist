@@ -39,8 +39,8 @@ A flat prior, as in `chronofix`, makes onsets equally likely on every day.
 
 ## What you will learn
 
-- The default curve imputes onsets within 0.5 days of the truth on average in every line list.
-- With a flat prior, onsets of people recorded early in growth are imputed 16 days early (15 in `chronofix`), against 0.4 days late with the default curve.
+- The default curve imputes onsets close to the truth on average in every line list.
+- A flat prior, as in `chronofix`, imputes the onsets of people recorded early in growth too early.
 - The default curve smooths a sharp peak and is uncertain near the observation time in decline.
 - How to raise `k` when the growth rate changes fast, and what it costs in speed.
 
