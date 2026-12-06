@@ -47,6 +47,7 @@ articles:
   - model
   - chronofix
   - articles/growth-rates
+  - articles/joint-delays
 - title: Case studies
   navbar: ~
   contents:
