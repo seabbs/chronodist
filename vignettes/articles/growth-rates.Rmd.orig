@@ -20,6 +20,15 @@ knitr::opts_chunk$set(
   fig.width = 8,
   fig.path = file.path("figures", "growth-rates-")
 )
+# Numbers in the introduction are filled in from the results once the
+# article has run (chunk `intro-numbers`), so they cannot drift.
+intro <- list()
+knitr::knit_hooks$set(document = function(x) {
+  for (n in names(intro)) {
+    x <- gsub(sprintf("{{%s}}", n), intro[[n]], x, fixed = TRUE)
+  }
+  return(x)
+})
 ```
 
 # Introduction
@@ -39,10 +48,11 @@ A flat prior, as in `chronofix`, makes onsets equally likely on every day.
 
 ## What you will learn
 
-- The default curve imputes onsets within 0.5 days of the truth on average in every line list.
-- With a flat prior, onsets of people recorded early in growth are imputed 16 days early (15 in `chronofix`), against 0.4 days late with the default curve.
+- The default curve imputes onsets within {{curve_max}} days of the truth on average in every line list.
+- With a flat prior, onsets of people recorded early in growth are imputed {{flat_early}} days early ({{cf_early}} in `chronofix`), against an average error of {{curve_early}} days with the default curve.
 - The default curve smooths a sharp peak and is uncertain near the observation time in decline.
-- How to raise `k` when the growth rate changes fast, and what it costs in speed.
+- A curve with `k = 5` gives an average error of {{k5_early}} days there, at {{k5_speed}} times the default's ESS per second.
+- How to raise `k` when the growth rate changes fast.
 
 ## What might I need to know before starting
 
@@ -563,3 +573,26 @@ Raise `k` when following changes in the growth rate matters more than speed.
 A `chronofix` fit took `r round(secs[["chronofix"]] / 60)` minutes.
 Across all fits the largest R-hat of the main parameters (the `b_` coefficients in `chronodist`, the delay means and error probability in `chronofix`) was `r round(max(conv$rhat), 3)` and the smallest bulk effective sample size was `r round(min(conv$ess))`.
 The `chronodist` fits had `r sum(conv$divergent)` divergent transitions.
+
+```{r intro-numbers, include = FALSE}
+# Mean error of imputed onsets over draws.
+mean_error <- function(p, m, w = "all") {
+  out <- onset |>
+    filter(phase == p, model == m, window == w) |>
+    pull(error) |>
+    mean()
+  return(out)
+}
+early <- "first two weeks"
+intro <- list(
+  curve_max = round(max(abs(purrr::map_dbl(
+    names(growth), mean_error,
+    m = "curve"
+  ))), 1),
+  flat_early = round(-mean_error("growing", "uniform", early)),
+  cf_early = round(-mean_error("growing", "chronofix", early)),
+  curve_early = round(mean_error("growing", "curve", early), 1),
+  k5_early = round(mean_error("growing", "curve, k = 5", early), 1),
+  k5_speed = signif(ess_s[["curve, k = 5"]] / ess_s[["curve"]], 2)
+)
+```

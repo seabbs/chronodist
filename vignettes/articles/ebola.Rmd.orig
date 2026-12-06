@@ -20,6 +20,15 @@ knitr::opts_chunk$set(
   fig.width = 8,
   fig.path = file.path("figures", "ebola-")
 )
+# Numbers in the introduction are filled in from the results once the
+# article has run (chunk `intro-numbers`), so they cannot drift.
+intro <- list()
+knitr::knit_hooks$set(document = function(x) {
+  for (n in names(intro)) {
+    x <- gsub(sprintf("{{%s}}", n), intro[[n]], x, fixed = TRUE)
+  }
+  return(x)
+})
 ```
 
 # Introduction
@@ -36,9 +45,9 @@ This article fits `chronodist` and [chronofix](https://epic-ic.github.io/chronof
 
 ## What you will learn
 
-- The three fits agree on most delays. For community deaths, `chronodist` puts the mean onset to outcome report at 12 days (90% interval 9 to 17) in both its fits, against 16 (10 to 27) in `chronofix`, because it gives delays over 60 days zero probability and so treats them as errors.
-- On this line list the root prior barely moves imputed onsets. On average they fall 3.3 to 3.9 days before the first recorded date in all three fits.
-- The `chronodist` approximation of `chronofix` is the fastest, with 19 to 173 times the ESS per second of `chronofix`. The default root curve costs more but still gives 1 to 7 times.
+- The three fits agree on most delays. For community deaths, `chronodist` puts the mean onset to outcome report at {{death_default}} days (median and 90% interval) with its defaults and {{death_approx}} in our approximation, against {{death_cf}} in `chronofix`, because it gives delays over 60 days zero probability and so treats them as errors.
+- On this line list the root prior barely moves imputed onsets. On average they fall {{gap_lo}} to {{gap_hi}} days before the first recorded date in all three fits.
+- The `chronodist` approximation of `chronofix` is the fastest, with {{approx_lo}} to {{approx_hi}} times the ESS per second of `chronofix`. The default root curve costs more but still gives {{default_lo}} to {{default_hi}} times.
 
 ## What might I need to know before starting
 
@@ -604,6 +613,21 @@ conv <- purrr::map(fits[1:2], \(f) {
 With 500 cases the fits took `r round(at("chronodist, defaults", what = "seconds"))`, `r round(at("chronodist, approximating chronofix", what = "seconds"))` and `r round(at("chronofix", what = "seconds"))` seconds.
 Across these sizes the default `chronodist` gave `r round(min(ratio("chronodist, defaults")))` to `r round(max(ratio("chronodist, defaults")))` times the ESS per second of `chronofix`, and our approximation of `chronofix` `r round(min(ratio("chronodist, approximating chronofix")))` to `r round(max(ratio("chronodist, approximating chronofix")))` times.
 The two `chronodist` fits to 500 cases had a largest R-hat of `r round(max(conv$rhat), 3)` and `r sum(conv$divergent)` divergent transitions.
+
+```{r intro-numbers, include = FALSE}
+gap_mid <- purrr::map_dbl(gap_draws, stats::median)
+intro <- list(
+  death_default = community[["chronodist, defaults"]],
+  death_approx = community[["chronodist, approximating chronofix"]],
+  death_cf = community[["chronofix"]],
+  gap_lo = round(min(gap_mid), 1),
+  gap_hi = round(max(gap_mid), 1),
+  approx_lo = round(min(ratio("chronodist, approximating chronofix"))),
+  approx_hi = round(max(ratio("chronodist, approximating chronofix"))),
+  default_lo = round(min(ratio("chronodist, defaults"))),
+  default_hi = round(max(ratio("chronodist, defaults")))
+)
+```
 `chronofix` updates every case's dates at each step, so its cost grows with the number of cases.
 `chronodist` sums over the dates of each unique pattern of recorded dates, and the number of patterns grows more slowly.
 The gain has more than one source.
