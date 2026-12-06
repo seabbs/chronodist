@@ -522,5 +522,5 @@ Times are the wall time of sampling with two chains in parallel.
 On average a `chronodist` fit took `r round(secs[["curve"]])` seconds with the default curve, `r round(secs[["uniform"]])` with a flat prior and `r round(secs[["expgrowth"]])` with growth.
 The curve with `k = 15` took `r round(secs[["curve, k = 15"]])` seconds.
 A `chronofix` fit took `r round(secs[["chronofix"]] / 60)` minutes.
-Across all fits the largest R-hat was `r round(max(conv$rhat), 3)` and the smallest bulk effective sample size was `r round(min(conv$ess))`.
+Across all fits the largest R-hat of the main parameters (the `b_` coefficients in `chronodist`, the delay means and error probability in `chronofix`) was `r round(max(conv$rhat), 3)` and the smallest bulk effective sample size was `r round(min(conv$ess))`.
 The `chronodist` fits had `r sum(conv$divergent)` divergent transitions.

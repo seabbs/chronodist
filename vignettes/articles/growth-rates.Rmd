@@ -586,5 +586,5 @@ Times are the wall time of sampling with two chains in parallel.
 On average a `chronodist` fit took 195 seconds with the default curve, 14 with a flat prior and 155 with growth.
 The curve with `k = 15` took 559 seconds.
 A `chronofix` fit took 16 minutes.
-Across all fits the largest R-hat was 1.008 and the smallest bulk effective sample size was 1150.
+Across all fits the largest R-hat of the main parameters (the `b_` coefficients in `chronodist`, the delay means and error probability in `chronofix`) was 1.008 and the smallest bulk effective sample size was 1150.
 The `chronodist` fits had 0 divergent transitions.
