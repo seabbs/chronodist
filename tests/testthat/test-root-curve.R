@@ -174,6 +174,22 @@ test_that("the root curve's basis size can be a variable", {
   expect_identical(ncol(sdata$Zs_lroot_1_1), 6L)
 })
 
+test_that("a piecewise constant root curve has no linear term", {
+  data <- curve_data(primary = "curve")
+  # Degree-zero P-splines: a level per block of days, as a random effect.
+  code <- epidist::epidist(
+    data,
+    formula = brms::bf(
+      mu ~ 1, lroot ~ s(root_day, bs = "ps", m = c(-1, 0), k = 4)
+    ),
+    family = brms::lognormal(), fn = brms::make_stancode
+  )
+  expect_match(
+    code, "cd_lq = log_softmax(Zs_lroot_1_1[cd_grid] * s_lroot_1_1);",
+    fixed = TRUE
+  )
+})
+
 test_that("the root curve takes only smooths of the day of the window", {
   data <- curve_data(primary = "curve")
   data$site <- c("a", "b", "a")
