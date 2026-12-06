@@ -80,3 +80,4 @@ Check load with `uptime` before a fit or benchmark, and wait if it exceeds the c
 Use one chain on one core for checks.
 Pages that fit models live in `vignettes/articles/`, so pkgdown runs them live and `R CMD check` does not.
 Keep their fits small, and precompute one only if it is too slow to run in the pkgdown workflow.
+Getting started is the exception: it is a CRAN vignette precompiled from `vignettes/chronodist.Rmd.orig` by the render-articles workflow.

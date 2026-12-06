@@ -1,10 +1,11 @@
-# Rebuilds the precompiled articles and opens a pull request with them.
+# Rebuilds the precompiled articles and vignettes and opens a pull request
+# with them.
 #
-# Articles whose fits are too slow for the pkgdown job are written as
-# `vignettes/articles/<name>.Rmd.orig`. This workflow knits each one to
-# `<name>.Rmd`, with its figures in `vignettes/articles/figures/`, so pkgdown
-# renders the stored output without fitting anything. Articles are left out
-# of the package build, so CRAN never fits a model.
+# Pages whose fits are too slow for the pkgdown job are written as
+# `<name>.Rmd.orig`, in `vignettes/articles/` for articles and `vignettes/`
+# for CRAN vignettes. This workflow knits each one to `<name>.Rmd`, with its
+# figures in `figures/` beside it, so pkgdown and the package build render
+# the stored output without fitting anything. CRAN never fits a model.
 #
 # The action runs when:
 # - an `.Rmd.orig` or this workflow changes on main
@@ -18,6 +19,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'vignettes/*.Rmd.orig'
       - 'vignettes/articles/*.Rmd.orig'
       - .github/workflows/render-articles.yaml
   schedule:
@@ -67,18 +69,21 @@ jobs:
 
       - name: Knit articles
         run: |
-          setwd(file.path("vignettes", "articles"))
           # Outside a bookdown render knitr writes a plain markdown image,
           # with no chunk label, so \@ref(fig:label) resolves to "??". This
           # makes knitr write the labelled figure that bookdown numbers.
           knitr::opts_knit$set(bookdown.internal.label = TRUE)
-          for (file in list.files(pattern = "[.]Rmd[.]orig$")) {
-            message("knitting ", file)
-            out <- sub("[.]orig$", "", file)
-            knitr::knit(file, out)
-            # knitr leaves trailing whitespace in printed output, which the
-            # pre-commit hooks reject.
-            writeLines(sub("[ \t]+$", "", readLines(out)), out)
+          for (dir in file.path("vignettes", c(".", "articles"))) {
+            owd <- setwd(dir)
+            for (file in list.files(pattern = "[.]Rmd[.]orig$")) {
+              message("knitting ", file.path(dir, file))
+              out <- sub("[.]orig$", "", file)
+              knitr::knit(file, out)
+              # knitr leaves trailing whitespace in printed output, which the
+              # pre-commit hooks reject.
+              writeLines(sub("[ \t]+$", "", readLines(out)), out)
+            }
+            setwd(owd)
           }
         shell: Rscript {0}
 
@@ -95,6 +100,8 @@ jobs:
           reviewers: seabbs
           labels: "documentation"
           add-paths: |
+            vignettes/*.Rmd
+            vignettes/figures
             vignettes/articles/*.Rmd
             vignettes/articles/figures
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -104,7 +111,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vignettes/articles/*.Rmd vignettes/articles/figures
+          git add vignettes/*.Rmd vignettes/figures \
+            vignettes/articles/*.Rmd vignettes/articles/figures
           git diff --cached --quiet && exit 0
           git commit -m "docs: rebuild precompiled articles"
           git push
