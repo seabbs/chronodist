@@ -580,17 +580,15 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
   # The smooth terms and their blocks, as brms numbers them.
   f <- stats::update(formula$pforms$lroot, .cd_y ~ .)
   gdata <- data.frame(root_day = data$root_day[rows], .cd_y = 0)
+  gsdata <- brms::make_standata(f, gdata)
   blocks <- sub(
-    "^Zs_", "",
-    grep("^Zs_[0-9]+_[0-9]+$", names(brms::make_standata(f, gdata)),
-      value = TRUE
-    )
+    "^Zs_", "", grep("^Zs_[0-9]+_[0-9]+$", names(gsdata), value = TRUE)
   )
+  # Smooths with no unpenalised part, such as a piecewise constant curve,
+  # have no linear term.
+  lin <- if (isTRUE(gsdata$Ks > 0)) "Xs_lroot[cd_grid] * bs_lroot"
   lp <- paste(
-    c(
-      "Xs_lroot[cd_grid] * bs_lroot",
-      sprintf("Zs_lroot_%s[cd_grid] * s_lroot_%s", blocks, blocks)
-    ),
+    c(lin, sprintf("Zs_lroot_%s[cd_grid] * s_lroot_%s", blocks, blocks)),
     collapse = " + "
   )
   return(sv +
