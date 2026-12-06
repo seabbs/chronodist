@@ -109,10 +109,10 @@ finite observation time, or to the latest recorded date if that is later.
 By default (\code{primary = "curve"}) the root's date follows a curve over the
 root window. The log of the curve is the distributional parameter
 \code{lroot}, a smooth in \code{root_day}, the day of the window counted from zero.
-Its default formula is \code{lroot ~ s(root_day, k = min(5, W))}, where \code{W} is
-the number of days in the window, with a \code{normal(0, 1)} prior on the
-smooth's standard deviation (\code{sds}). This lets the growth rate change
-over the window, but not quickly. For an outbreak that changes faster,
+Its default formula is \code{lroot ~ s(root_day, k = 3)}, with a
+\code{normal(0, 1)} prior on the smooth's standard deviation (\code{sds}). This lets
+the growth rate change over the window, but slowly, and keeps the fit
+fast. For an outbreak that changes faster,
 raise \code{k} through the \code{formula} of \code{\link[epidist:epidist]{epidist::epidist()}}, for example
 \code{brms::bf(mu ~ 1, lroot ~ s(root_day, k = 10))}, or loosen the prior with
 \code{brms::prior(normal(0, 2), class = "sds", dpar = "lroot")}. The \code{lroot}

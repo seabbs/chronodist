@@ -230,11 +230,8 @@ epidist_formula_model.epidist_chronodist_model <- function(data, formula,
   formula <- stats::update(formula, lhs)
   if (.cd_smooth_curve(data)) {
     if (is.null(formula$pforms$lroot)) {
-      # Five basis functions, cut to the days of a short window.
-      k <- min(5L, attr(data, "cd_W"))
-      formula <- formula + brms::lf(
-        stats::as.formula(sprintf("lroot ~ s(root_day, k = %d)", k))
-      )
+      # Three basis functions. A curve's window has at least three days.
+      formula <- formula + brms::lf(lroot ~ s(root_day, k = 3))
     }
     formula$pforms$lroot <- .cd_inline_curve_vars(formula$pforms$lroot)
     .cd_check_curve_formula(formula$pforms$lroot)
