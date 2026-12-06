@@ -40,7 +40,7 @@ articles:
 - title: Getting started
   navbar: ~
   contents:
-  - chronodist
+  - articles/chronodist
 - title: Explanation
   navbar: ~
   contents:
