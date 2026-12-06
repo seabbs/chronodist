@@ -308,14 +308,17 @@ test_that("an entry event sets the root window and is checked", {
   expect_identical(d$cd_win, c(10L, 10L))
   plain <- as_epidist_chronodist_model(
     ll, delays,
-    obs_time = as.Date("2025-01-10"), primary = "uniform"
+    obs_time = as.Date("2025-01-10"), max_delay = 30, primary = "uniform"
   )
   expect_null(attr(plain, "entry"))
   # The root window spans date_min to obs_time, which defaults to the
   # latest recorded date. By default it starts a tree's depth of
   # max_delay before the earliest recorded date.
   expect_identical(plain$cd_win, c(8L + 2L * 30L, 8L + 2L * 30L))
-  retro <- as_epidist_chronodist_model(ll, delays, primary = "uniform")
+  retro <- as_epidist_chronodist_model(
+    ll, delays,
+    max_delay = 30, primary = "uniform"
+  )
   expect_identical(retro$cd_win, c(4L + 2L * 30L, 4L + 2L * 30L))
   expect_error(
     as_epidist_chronodist_model(
@@ -460,7 +463,7 @@ test_that("rows with no recorded date do not set the observation time", {
   d <- suppressMessages(
     as_epidist_chronodist_model(
       ll, delays,
-      obs_time = "extracted", primary = "uniform"
+      obs_time = "extracted", max_delay = 30, primary = "uniform"
     )
   )
   expect_identical(nrow(d), 1L)

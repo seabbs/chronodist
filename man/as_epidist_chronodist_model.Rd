@@ -10,7 +10,8 @@ as_epidist_chronodist_model(
   pathway = NULL,
   obs_time = NULL,
   date_min = NULL,
-  max_delay = 30,
+  max_delay = NULL,
+  obs_time_threshold = 2,
   pmiss_by_event = TRUE,
   entry = NULL,
   primary = c("curve", "uniform", "expgrowth"),
@@ -42,7 +43,13 @@ dates beyond the recorded dates. Erroneous dates are uniform over
 window when that is \code{Inf}.}
 
 \item{max_delay}{Maximum length of every delay in days. Delays are
-truncated to \code{0} to \code{max_delay - 1} days.}
+truncated to \code{0} to \code{max_delay - 1} days. \code{NULL} (the default) sets it
+from the recorded delays (see Details).}
+
+\item{obs_time_threshold}{Ratio of the default \code{max_delay} to the
+longest recorded delay, as in
+\code{\link[epidist:as_epidist_marginal_model]{epidist::as_epidist_marginal_model()}}. Default is 2. Not used when
+\code{max_delay} is given.}
 
 \item{pmiss_by_event}{Logical. Whether each event has its own missingness
 probability (the default) rather than one shared by every event.}
@@ -87,6 +94,15 @@ having happened by the observation time. Use it for a line list defined
 by a later event, such as hospital admission.
 \item Use \code{obs_time = Inf} to fit without truncation.
 }
+
+By default \code{max_delay} is \code{obs_time_threshold} times the longest
+recorded delay, plus one day, as
+\code{\link[epidist:as_epidist_marginal_model]{epidist::as_epidist_marginal_model()}} treats observation times beyond
+that as having no truncation. The longest recorded delay is the largest
+95th percentile of the delays between recorded dates, one per delay, so
+that a few wrong dates do not set it. Delays longer than \code{max_delay - 1}
+days are read as wrong dates, so raise \code{max_delay} if a delay may have a
+longer tail, and lower it to fit faster.
 
 Rows whose latest recorded date is at least the tree's depth times
 \code{max_delay - 1} days before their observation time cannot be truncated

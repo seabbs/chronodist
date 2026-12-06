@@ -23,6 +23,15 @@
 #'   by a later event, such as hospital admission.
 #' - Use `obs_time = Inf` to fit without truncation.
 #'
+#' By default `max_delay` is `obs_time_threshold` times the longest
+#' recorded delay, plus one day, as
+#' [epidist::as_epidist_marginal_model()] treats observation times beyond
+#' that as having no truncation. The longest recorded delay is the largest
+#' 95th percentile of the delays between recorded dates, one per delay, so
+#' that a few wrong dates do not set it. Delays longer than `max_delay - 1`
+#' days are read as wrong dates, so raise `max_delay` if a delay may have a
+#' longer tail, and lower it to fit faster.
+#'
 #' Rows whose latest recorded date is at least the tree's depth times
 #' `max_delay - 1` days before their observation time cannot be truncated
 #' unless every recorded date is wrong. Their likelihood is computed on a
@@ -91,7 +100,12 @@
 #'   `date_min` to the row's observation time, or to the end of the root
 #'   window when that is `Inf`.
 #' @param max_delay Maximum length of every delay in days. Delays are
-#'   truncated to `0` to `max_delay - 1` days.
+#'   truncated to `0` to `max_delay - 1` days. `NULL` (the default) sets it
+#'   from the recorded delays (see Details).
+#' @param obs_time_threshold Ratio of the default `max_delay` to the
+#'   longest recorded delay, as in
+#'   [epidist::as_epidist_marginal_model()]. Default is 2. Not used when
+#'   `max_delay` is given.
 #' @param entry Optional name of the event that puts an individual in the line
 #'   list. It must be in every pathway. `NULL` (the default) or the root
 #'   event means the line list is defined by the root event.
@@ -124,7 +138,8 @@
 #' as_epidist_chronodist_model(ll, delays, obs_time = Inf)
 as_epidist_chronodist_model <- function(data, delays,
                                         pathway = NULL, obs_time = NULL,
-                                        date_min = NULL, max_delay = 30,
+                                        date_min = NULL, max_delay = NULL,
+                                        obs_time_threshold = 2,
                                         pmiss_by_event = TRUE, entry = NULL,
                                         primary = c(
                                           "curve", "uniform", "expgrowth"
@@ -132,7 +147,8 @@ as_epidist_chronodist_model <- function(data, delays,
                                         id = NULL) {
   checkmate::assert_data_frame(data, min.rows = 1)
   checkmate::assert_class(delays, "chronodist_delays")
-  checkmate::assert_count(max_delay, positive = TRUE)
+  checkmate::assert_count(max_delay, positive = TRUE, null.ok = TRUE)
+  checkmate::assert_number(obs_time_threshold, lower = 0)
   checkmate::assert_flag(pmiss_by_event)
   fixed_curve <- NULL
   if (is.data.frame(primary)) {
@@ -155,6 +171,10 @@ as_epidist_chronodist_model <- function(data, delays,
   keep <- n_obs > 0
   data <- data[keep, , drop = FALSE]
   date_mat <- date_mat[keep, , drop = FALSE]
+  g <- g[keep]
+  if (is.null(max_delay)) {
+    max_delay <- .cd_default_max_delay(date_mat, g, st, obs_time_threshold)
+  }
   win <- .cd_root_window(
     data, date_mat, obs_time, date_min, max(st$depth) * as.integer(max_delay)
   )
@@ -167,7 +187,7 @@ as_epidist_chronodist_model <- function(data, delays,
     primary <- "uniform"
   }
   out <- .cd_model_columns(
-    data, date_mat, g[keep], win,
+    data, date_mat, g, win,
     smooth = primary == "curve" && is.null(fixed_curve)
   )
   if (!is.null(id)) out$.id <- data[[id]]
@@ -326,6 +346,59 @@ as_epidist_chronodist_model <- function(data, delays,
   out$n <- 1
   rownames(out) <- NULL
   return(out)
+}
+
+#' Default maximum delay from the recorded delays
+#'
+#' Follows [epidist::as_epidist_marginal_model()], which treats observation
+#' times more than `obs_time_threshold` times the longest delay as having
+#' no truncation. Wrong dates make the longest recorded delay too long, so
+#' the 95th percentile of each delay stands in for it.
+#'
+#' @param date_mat Matrix of recorded dates as integers, one column per
+#'   event.
+#' @param g Pathway of each row.
+#' @param st The tree structure from [.cd_delay_structure()].
+#' @param obs_time_threshold Ratio of the maximum delay to the longest
+#'   recorded delay.
+#' @return The maximum delay, an integer.
+#' @keywords internal
+.cd_default_max_delay <- function(date_mat, g, st, obs_time_threshold) {
+  longest <- NULL
+  for (e in seq_along(st$events)) {
+    rows <- which(st$parent[cbind(g, e)] > 0L)
+    p <- st$parent[cbind(g[rows], e)]
+    delay <- date_mat[cbind(rows, e)] - date_mat[cbind(rows, p)]
+    # Two delays can end in the same event, so each delay is kept apart.
+    k <- st$pdelay[cbind(g[rows], e)]
+    for (kk in unique(k)) {
+      x <- delay[k == kk]
+      x <- x[!is.na(x) & x >= 0L]
+      if (length(x) > 0) {
+        longest <- max(longest, stats::quantile(x, 0.95, names = FALSE))
+      }
+    }
+  }
+  if (is.null(longest)) {
+    cli::cli_abort(c(
+      "No delay is recorded, so {.arg max_delay} cannot be set from the
+      data.",
+      i = "Give {.arg max_delay}."
+    ))
+  }
+  max_delay <- as.integer(ceiling(obs_time_threshold * longest) + 1)
+  cli::cli_inform(c(
+    i = paste(
+      "Using a {.arg max_delay} of {max_delay} days,",
+      "{obs_time_threshold} times the longest recorded delay",
+      "(the largest 95th percentile of each delay)."
+    ),
+    " " = paste(
+      "Raise {.arg max_delay} if a delay may be longer,",
+      "or lower it to fit faster."
+    )
+  ))
+  return(max_delay)
 }
 
 #' A fixed root curve from an incidence curve
