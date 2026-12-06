@@ -522,6 +522,7 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
   )
   sv <- Reduce(`+`, c(
     list(
+      .cd_version_stanvar(),
       brms::stanvar(block = "functions", scode = .cd_pcd_stan_functions()),
       brms::stanvar(block = "functions", scode = .cd_stan_functions()),
       brms::stanvar(block = "functions", scode = .cd_stan_lpmf(data))
@@ -637,10 +638,36 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
 #' @return Stan code as a string.
 #' @keywords internal
 .cd_stan_functions <- function() {
-  path <- system.file("stan", "chronodist_functions.stan",
-    package = "chronodist"
-  )
-  return(paste(c(.cd_stan_sentinels(), readLines(path)), collapse = "\n"))
+  return(paste(
+    c(.cd_stan_sentinels(), .cd_stan_chunk("chronodist_functions.stan")),
+    collapse = "\n"
+  ))
+}
+
+#' Read a Stan chunk of the package
+#'
+#' As epidist's `.stan_chunk()`, for the files in `inst/stan`.
+#' @param path Path of the file within `inst/stan`.
+#' @return Stan code as a string.
+#' @keywords internal
+.cd_stan_chunk <- function(path) {
+  local_path <- system.file("stan", path, package = "chronodist")
+  return(paste(readLines(local_path), collapse = "\n"))
+}
+
+#' Label the Stan code with the `chronodist` version
+#'
+#' As epidist's `.version_stanvar()`.
+#' @return A `stanvars` object with a comment in the functions block.
+#' @keywords internal
+.cd_version_stanvar <- function() {
+  return(brms::stanvar(
+    block = "functions",
+    scode = paste0(
+      "// code chunks used from chronodist ",
+      utils::packageVersion("chronodist"), "\n"
+    )
+  ))
 }
 
 #' Stan functions returning the sentinel values
@@ -707,7 +734,10 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
 
 #' The `chronodist` lpmf for a given data set
 #'
-#' A vectorised lpmf. Each delay's daily pmf and CDF are built with
+#' The lpmf is the Stan chunk `inst/stan/chronodist_lpmf.stan`, read with
+#' [.cd_stan_chunk()] and its placeholders filled in for the model, as
+#' epidist does for its model chunks. Its body, `chronodist_lpmf_impl()`,
+#' is fixed. Each delay's daily pmf and CDF are built with
 #' `primarycensored` once per stratum of rows sharing their distributional
 #' parameters, along with the pmf and CDF of each pair of delays in sequence
 #' that the closed form needs. So is the log probability of being in the
@@ -719,36 +749,97 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
 #' closed form needs from each row's dates is built once in R
 #' ([.cd_row_index()]), so each row only looks it up.
 #'
-#' With `options(chronodist.profile = TRUE)` each stage is wrapped in a Stan
-#' `profile()` block, so its time shows in `cmdstanr`'s `$profiles()`.
+#' The placeholders are:
+#' - `cd_delay_pmf_cases`, one case per delay in
+#'   `chronodist_delay_pmf_k()`, with its `primarycensored` parameters;
+#' - `cd_dpar_cases`, one case per distributional parameter in
+#'   `chronodist_dpar()`;
+#' - `cd_dpars_decl` and `cd_dpars_pack`, the distributional parameters as
+#'   arguments and as the values passed on. They are passed as `brms`
+#'   passes them rather than packed into one array, which would copy them
+#'   on every call;
+#' - `cd_dates_decl` and `cd_dates_pack`, likewise for the recorded dates;
+#' - `cd_lq_decl` and `cd_lq_pass`, the root curve argument and the curve
+#'   passed on, a vector of one 0 without a curve;
+#' - `cd_root_prior_id`, the root prior: 0 flat, 1 growth, 2 a curve;
+#' - `cd_perror_dp`, `cd_pmiss_dp` and `cd_pgrowth_dp`, the index of
+#'   `perror`, of each event's `pmiss` and of `pgrowth` among the
+#'   distributional parameters, 0 without growth.
+#'
+#' With `options(chronodist.profile = TRUE)` each stage keeps its Stan
+#' `profile()` statement, so its time shows in `cmdstanr`'s `$profiles()`.
+#' Otherwise each is a plain block.
 #' @param data An `epidist_chronodist_model`.
-#' @param profile Whether to add Stan `profile()` blocks.
+#' @param profile Whether to keep the Stan `profile()` statements.
 #' @return Stan code as a string.
 #' @keywords internal
 .cd_stan_lpmf <- function(data,
                           profile = getOption("chronodist.profile", FALSE)) {
-  stage <- function(name, code) {
-    if (!isTRUE(profile)) {
-      return(code)
-    }
-    return(c(sprintf("  profile(\"%s\") {", name), code, "  }"))
-  }
   spec <- .cd_dpar_spec(data)
-  delays <- attr(data, "delays")
   n_e <- length(attr(data, "structure")$events)
-  n_k <- nrow(delays)
-  growth <- identical(attr(data, "primary"), "expgrowth")
-  root_curve <- identical(attr(data, "primary"), "curve")
-  # The code of the root prior: flat, growth or a root curve.
-  root_code <- if (root_curve) 2L else as.integer(growth)
+  root_prior <- .cd_root_prior_id(attr(data, "primary"))
+  dates <- paste0("d", seq_len(n_e))
+  dp_index <- function(dpar) {
+    return(match(dpar, spec$dpars))
+  }
+  subs <- c(
+    cd_delay_pmf_cases = .cd_delay_pmf_cases(data, spec),
+    cd_dpar_cases = .cd_stan_cases(
+      "j", sprintf("%s[i]", spec$dpars)
+    ),
+    cd_dpars_decl = toString(paste("vector", spec$dpars)),
+    cd_dpars_pack = toString(spec$dpars),
+    cd_dates_decl = toString(paste("array[] int", dates)),
+    cd_dates_pack = toString(dates),
+    cd_lq_decl = if (root_prior == 2L) ", vector lq" else "",
+    cd_lq_pass = if (root_prior == 2L) "lq" else "rep_vector(0, 1)",
+    cd_root_prior_id = as.character(root_prior),
+    cd_perror_dp = as.character(dp_index("perror")),
+    cd_pmiss_dp = toString(dp_index(rep_len(spec$pmiss, n_e))),
+    cd_pgrowth_dp = as.character(
+      if (root_prior == 1L) dp_index("pgrowth") else 0L
+    )
+  )
+  code <- .cd_stan_chunk("chronodist_lpmf.stan")
+  for (placeholder in names(subs)) {
+    code <- gsub(placeholder, subs[[placeholder]], code, fixed = TRUE)
+  }
+  if (!isTRUE(profile)) {
+    code <- gsub("profile\\(\"[a-z_]+\"\\) ", "", code)
+  }
+  return(code)
+}
+
+#' The root prior's code in the Stan functions
+#' @param primary The `primary` of the model data.
+#' @return `0` for flat, `1` for exponential growth and `2` for a root
+#'   curve.
+#' @keywords internal
+.cd_root_prior_id <- function(primary) {
+  if (identical(primary, "curve")) {
+    return(2L)
+  }
+  return(as.integer(identical(primary, "expgrowth")))
+}
+
+#' One case per delay of `chronodist_delay_pmf_k()`
+#'
+#' Each delay's `primarycensored` parameters, which may be a different
+#' parameterisation from the family's own Stan density, as for the Stacy
+#' form of gengamma, written in terms of the model's distributional
+#' parameters on row `i`.
+#' @param data An `epidist_chronodist_model`.
+#' @param spec The model's parameters from [.cd_dpar_spec()].
+#' @return Stan code as a string.
+#' @keywords internal
+.cd_delay_pmf_cases <- function(data, spec) {
+  delays <- attr(data, "delays")
   primary <- epidist::epidist_primary_stancode(
     .cd_primary_name(data),
     index = "i"
   )
-  pmf <- vapply(seq_len(n_k), function(k) {
+  pmfs <- vapply(seq_len(nrow(delays)), function(k) {
     fam <- delays$family[[k]]
-    # `primarycensored` may take a different parameterisation from the
-    # family's own Stan density, as for the Stacy form of gengamma.
     native <- fam$pcd_param
     if (is.null(native)) native <- fam$param
     for (i in seq_along(fam$dpars)) {
@@ -757,284 +848,27 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
         paste0(spec$delay[[k]][i], "[i]"), native
       )
     }
-    return(paste(
-      sprintf("      if (used[%d] && spmf[s, %d] != held[%d]) {", k, k, k),
-      sprintf(
-        "        pmf[%d] = chronodist_delay_pmf(D, %d, {%s}, %s);",
-        k, fam$pcd_id, native, primary
-      ),
-      sprintf("        cdf[%d] = cumulative_sum(pmf[%d]);", k, k),
-      sprintf("        held[%d] = spmf[s, %d];", k, k),
-      sprintf("        kstep[%d] = step;", k),
-      "      }",
-      sep = "\n"
+    return(sprintf(
+      "chronodist_delay_pmf(D, %d, {%s}, %s)", fam$pcd_id, native, primary
     ))
   }, character(1))
-  dates <- paste0("d", seq_len(n_e))
-  gr <- if (growth) "pgrowth[i]" else "0"
-  lnorm_code <- c(
-    "    {",
-    "      int i = r;",
-    "      for (h in 1:G) {",
-    "        if (!gused[h]) {",
-    "          continue;",
-    "        }",
-    "        if (tobs[i] >= chronodist_inf_time()) {",
-    "          lnorm[h] = chronodist_inf_lnorm(pm, active[h]);",
-    "        } else {",
-    sprintf(
-      paste(
-        "          lnorm[h] = chronodist_cond_lnorm(pmf, parent[h],",
-        "pdelay[h], order[h], entry, depth[h], win[i], %s, %d, lq,",
-        "pm, D);"
-      ),
-      gr, root_code
-    ),
-    "        }",
-    "      }",
-    "    }"
+  return(.cd_stan_cases("k", pmfs))
+}
+
+#' Stan code returning one of several values by an index
+#'
+#' @param index Name of the index.
+#' @param values Stan expressions, one for each value of the index from 1.
+#' @return Stan code as a string: one `if` per value but the last, which is
+#'   returned otherwise.
+#' @keywords internal
+.cd_stan_cases <- function(index, values) {
+  n <- length(values)
+  cases <- sprintf(
+    "  if (%s == %d) {\n    return %s;\n  }", index, seq_len(n), values
   )
-  return(paste(
-    c(
-      sprintf(
-        "real chronodist_lpmf(array[] int y, %s,",
-        toString(paste("vector", spec$dpars))
-      ),
-      sprintf(
-        paste0(
-          "    array[] int g, array[] int tobs, array[] int tref, ",
-          "array[] int win, %s,"
-        ),
-        toString(paste("array[] int", dates))
-      ),
-      "    array[] int stratum, data array[] real w,",
-      "    array[,] int active, array[,] int parent, array[,] int pdelay,",
-      "    array[,] int order, array[] int depth,",
-      "    data array[,] int srange, data array[,] int spaths,",
-      "    data array[,] int spmf,",
-      "    data int D, data int NF, data int entry,",
-      "    data array[,] int pairs, data array[,] int pair,",
-      "    data array[] int closed, data array[,] int lags,",
-      "    data array[,] int tails, data array[,] int lagid,",
-      "    data array[,] int tailid, data array[,] int cfcol,",
-      "    data array[,] int root, data array[,,] int basis,",
-      "    data array[,,] int term_offset, data array[] int far,",
-      "    data array[] int late,",
-      "    data array[,] int kids, data array[,] int below, int start,",
-      sprintf(
-        "    array[] real primary_params%s) {",
-        if (root_curve) ", vector lq" else ""
-      ),
-      "  int N = size(y);",
-      "  int last = start + N - 1;",
-      "  int G = size(depth);",
-      "  int P = size(pairs);",
-      "  int NT = size(lags) + size(tails) + 1;",
-      # Delays a slice never uses stay at zero.
-      sprintf(
-        "  array[%d] vector[D] pmf = rep_array(rep_vector(0, D), %d);",
-        n_k, n_k
-      ),
-      "  array[size(pmf)] vector[D] cdf = pmf;",
-      paste(
-        "  array[P] vector[2 * D - 1] conv =",
-        "rep_array(rep_vector(0, 2 * D - 1), P);"
-      ),
-      "  array[P] vector[2 * D - 1] cconv = conv;",
-      sprintf(
-        "  array[NT] vector[max(4 * D - 3, %d + 2 * P)] tab;", 2L * n_k
-      ),
-      # The pmf each delay holds, and the step at which each delay, pair
-      # and table was last built, so each is built again only when it
-      # changes.
-      sprintf("  array[%d] int held = rep_array(0, %d);", n_k, n_k),
-      sprintf("  array[%d] int kstep = rep_array(0, %d);", n_k, n_k),
-      "  array[P] int pstep = rep_array(0, P);",
-      "  array[NT - 1] int tstep = rep_array(0, NT - 1);",
-      "  int step = 0;",
-      "  array[G] real lnorm;",
-      sprintf("  array[%d] int di;", n_e),
-      sprintf("  vector[%d] pm;", n_e),
-      sprintf("  matrix[3, %d] cf;", 3L * n_e),
-      "  real rho;",
-      "  real lwin;",
-      "  real tgt = 0;",
-      # The likelihood of roots after every recorded date, by pathway and
-      # recorded pattern and by the number of days before the observation
-      # time, and the step it was built at.
-      "  array[NF] vector[max(depth) * (D - 1)] ftail;",
-      "  array[NF] int fstep = rep_array(0, NF);",
-      # The terms of each child's message that pin no recorded date, by
-      # pathway and recorded pattern, which near rows look up and the
-      # likelihood of roots after every recorded date is built from.
-      sprintf("  array[NF, %d] vector[2 * D - 2] kfree;", n_e),
-      "  array[NF] int kfstep = rep_array(0, NF);",
-      "  array[0] vector[2 * D - 2] none;",
-      if (!root_curve) "  vector[1] lq = rep_vector(0, 1);",
-      # The root curve's weights and their running sums, for the closed
-      # form.
-      "  vector[num_elements(lq)] wq = exp(lq);",
-      "  vector[num_elements(lq) + 1] cw = append_row(0, cumulative_sum(wq));",
-      # Rows are sorted by stratum, so each stratum's rows in this slice are
-      # a block, and the slice holds only strata from its first row's to
-      # its largest.
-      "  for (s in stratum[1]:max(stratum)) {",
-      # Ternaries rather than max() and min(), which do not compile for the
-      # slice bounds `reduce_sum` passes.
-      "    int r = (srange[s, 1] > start ? srange[s, 1] : start) - start + 1;",
-      "    int r_hi = (srange[s, 2] < last ? srange[s, 2] : last) - start + 1;",
-      "    if (r > r_hi) {",
-      "      continue;",
-      "    }",
-      "    step += 1;",
-      "    array[G] int gused = spaths[s];",
-      sprintf(
-        "    array[%d] int used = chronodist_paths_delays(gused, active,", n_k
-      ),
-      sprintf("      pdelay, %d);", n_k),
-      # Every parameter is shared within a stratum, so so is everything
-      # built from them.
-      "    {",
-      "      int i = r;",
-      sprintf(
-        "      pm[%d] = %s[i];", seq_len(n_e), rep_len(spec$pmiss, n_e)
-      ),
-      if (growth) {
-        c(
-          "      rho = pgrowth[i];",
-          "      lwin = chronodist_root_lnorm(pgrowth[i], win[i]);"
-        )
-      } else {
-        c("      rho = 0;", "      lwin = log(win[i]);")
-      },
-      "    }",
-      # A wrong date is uniform over the row's root window.
-      "    cf = chronodist_cf_kinds(perror[r], pm, win[r], entry);",
-      stage("cd_pmf", c(
-        "    {",
-        "      int i = r;",
-        pmf,
-        "    }"
-      )),
-      stage("cd_pairs", c(
-        "    for (p in 1:P) {",
-        "      int k1 = pairs[p, 1];",
-        "      int k2 = pairs[p, 2];",
-        "      if (used[k1] && used[k2]",
-        "          && pstep[p] < max(kstep[k1], kstep[k2])) {",
-        "        array[2] vector[2 * D - 1] pc = chronodist_pair_pmf(",
-        "          pmf[k1], pmf[k2]",
-        "        );",
-        "        conv[p] = pc[1];",
-        "        cconv[p] = pc[2];",
-        "        pstep[p] = step;",
-        "      }",
-        "    }"
-      )),
-      # A root curve sums over the root's days without the tables.
-      if (!root_curve) {
-        stage("cd_tables", c(
-          "    {",
-          "      int i = r;",
-          "      array[NT - 1] int todo = chronodist_tables_todo(lags,",
-          "        tails, used, pairs, kstep, tstep);",
-          sprintf(
-            paste(
-              "      tab = chronodist_tables(tab, todo, pmf, cdf, conv,",
-              "cconv, lags, tails, %s, D, used, pairs);"
-            ),
-            if (growth) "pgrowth[i]" else "0"
-          ),
-          "      for (l in 1:(NT - 1)) {",
-          "        if (todo[l]) {",
-          "          tstep[l] = step;",
-          "        }",
-          "      }",
-          "    }"
-        ))
-      },
-      "    lnorm = rep_array(0, G);",
-      stage("cd_lnorm", lnorm_code),
-      stage("cd_rows", c(
-        "    for (i in r:r_hi) {",
-        if (root_curve) {
-          c(
-            "      if (w[i] == 0) {",
-            "        continue;",
-            "      }"
-          )
-        },
-        # Filled element by element: whole-array assignments allocate and
-        # check sizes once per row.
-        sprintf("      di[%d] = %s[i];", seq_len(n_e), dates),
-        "      real lp;",
-        "      int ri = start + i - 1;",
-        "      if (closed[g[i]]) {",
-        # A far row sums its early roots with no observation time. A near
-        # row sums its roots up to its latest record. Both look up the
-        # later roots, which make every record wrong.
-        "        int fk = far[ri];",
-        "        int lk = late[ri];",
-        "        int t_ev = fk > 0 ? chronodist_inf_time() : tobs[i];",
-        "        int tcut = tobs[i];",
-        "        if (fk > 0) {",
-        "          tcut -= depth[g[i]] * (D - 1);",
-        "        } else if (lk > 0) {",
-        "          tcut = root[ri, 2];",
-        "        }",
-        "        int nk = 0;",
-        sprintf("        while (nk < %d && kids[g[i], nk + 1] > 0) {", n_e),
-        "          nk += 1;",
-        "        }",
-        "        if (lk > 0 && kfstep[lk] != step) {",
-        "          for (j in 1:nk) {",
-        "            int e = kids[g[i], j];",
-        "            kfree[lk, j] = chronodist_kid_free(e, below[g[i], e],",
-        "              g[i], pair, pdelay, cfcol, ri, cf, cdf, cconv, D);",
-        "          }",
-        "          kfstep[lk] = step;",
-        "        }",
-        "        real tail = 0;",
-        "        if (lk > 0 && tobs[i] > tcut) {",
-        "          if (fstep[lk] != step) {",
-        "            int reach = depth[g[i]] * (D - 1);",
-        "            ftail[lk][1:reach] = chronodist_late_tail_closed(",
-        "              kfree[lk, 1:nk], cf[2, cfcol[ri, order[g[i], 1]]],",
-        sprintf(
-          "              depth[g[i]], win[i], %s, %d, lq, D);",
-          gr, root_code
-        ),
-        "            fstep[lk] = step;",
-        "          }",
-        "          tail = ftail[lk][tobs[i] - tcut];",
-        "        }",
-        "        int cached = fk == 0 && lk > 0;",
-        "        lp = chronodist_closed_ll(di, g[i], t_ev, tcut, tref[i],",
-        "          win[i], cfcol, root, basis, term_offset, ri,",
-        "          cf, pmf, cdf, conv, cconv, tab,",
-        sprintf(
-          "          rho, %d, lwin, lq, wq, cw, fk == 0, order, depth, kids,",
-          root_code
-        ),
-        "          below, pair, pdelay, lagid, tailid, tail,",
-        "          cached ? kfree[lk] : none, D);",
-        "      } else {",
-        "        lp = chronodist_ll(di, g[i], tobs[i], tref[i], win[i],",
-        sprintf(
-          "          pmf, cdf, perror[i], pm, rho, %d, lq, active, parent,",
-          root_code
-        ),
-        "          pdelay, order, depth, D, entry);",
-        "      }",
-        "      tgt += w[i] * (lp - lnorm[g[i]]);",
-        "    }"
-      )),
-      "  }",
-      "  return tgt;",
-      "}"
-    ),
-    collapse = "\n"
-  ))
+  cases[n] <- sprintf("  return %s;", values[n])
+  return(paste(cases, collapse = "\n"))
 }
 
 #' Rows that hold the days of the root window

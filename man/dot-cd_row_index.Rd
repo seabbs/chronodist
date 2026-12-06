@@ -48,8 +48,7 @@ A list of integer arrays, each with one row per row of data:
 Stan, \code{kind * E + e} for event \code{e} of \code{E} with a record of kind \code{0}
 (unrecorded), \code{1} (recorded by the observation time) or \code{2} (recorded
 after it), so above \code{E} means recorded;
-\item \code{root}: \code{depth * D} days before the earliest recorded date, and the
-latest recorded date;
+\item \code{root}: the earliest and the latest recorded date;
 \item \code{basis} and \code{offset}, by child of the root (up to two) and term (five):
 the basis function (\code{-1} for no term, \code{0} for a constant) and offset
 of each term of the child's message to the root. Basis functions are

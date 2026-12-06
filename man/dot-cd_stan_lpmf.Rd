@@ -9,13 +9,16 @@
 \arguments{
 \item{data}{An \code{epidist_chronodist_model}.}
 
-\item{profile}{Whether to add Stan \code{profile()} blocks.}
+\item{profile}{Whether to keep the Stan \code{profile()} statements.}
 }
 \value{
 Stan code as a string.
 }
 \description{
-A vectorised lpmf. Each delay's daily pmf and CDF are built with
+The lpmf is the Stan chunk \code{inst/stan/chronodist_lpmf.stan}, read with
+\code{\link[=.cd_stan_chunk]{.cd_stan_chunk()}} and its placeholders filled in for the model, as
+epidist does for its model chunks. Its body, \code{chronodist_lpmf_impl()},
+is fixed. Each delay's daily pmf and CDF are built with
 \code{primarycensored} once per stratum of rows sharing their distributional
 parameters, along with the pmf and CDF of each pair of delays in sequence
 that the closed form needs. So is the log probability of being in the
@@ -28,7 +31,27 @@ closed form needs from each row's dates is built once in R
 (\code{\link[=.cd_row_index]{.cd_row_index()}}), so each row only looks it up.
 }
 \details{
-With \code{options(chronodist.profile = TRUE)} each stage is wrapped in a Stan
-\code{profile()} block, so its time shows in \code{cmdstanr}'s \verb{$profiles()}.
+The placeholders are:
+\itemize{
+\item \code{cd_delay_pmf_cases}, one case per delay in
+\code{chronodist_delay_pmf_k()}, with its \code{primarycensored} parameters;
+\item \code{cd_dpar_cases}, one case per distributional parameter in
+\code{chronodist_dpar()};
+\item \code{cd_dpars_decl} and \code{cd_dpars_pack}, the distributional parameters as
+arguments and as the values passed on. They are passed as \code{brms}
+passes them rather than packed into one array, which would copy them
+on every call;
+\item \code{cd_dates_decl} and \code{cd_dates_pack}, likewise for the recorded dates;
+\item \code{cd_lq_decl} and \code{cd_lq_pass}, the root curve argument and the curve
+passed on, a vector of one 0 without a curve;
+\item \code{cd_root_prior_id}, the root prior: 0 flat, 1 growth, 2 a curve;
+\item \code{cd_perror_dp}, \code{cd_pmiss_dp} and \code{cd_pgrowth_dp}, the index of
+\code{perror}, of each event's \code{pmiss} and of \code{pgrowth} among the
+distributional parameters, 0 without growth.
+}
+
+With \code{options(chronodist.profile = TRUE)} each stage keeps its Stan
+\code{profile()} statement, so its time shows in \code{cmdstanr}'s \verb{$profiles()}.
+Otherwise each is a plain block.
 }
 \keyword{internal}

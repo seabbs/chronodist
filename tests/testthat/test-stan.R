@@ -1281,7 +1281,11 @@ test_that("the R row indices match the Stan grid and recorded dates", {
       as.integer(ix$cfcol[1, ] > length(dates)), as.integer(obs),
       label = lab
     )
-    expect_identical(ix$root[1, ], as.integer(grid[1:2]), label = lab)
+    # The grid starts `depth * D` days before the earliest record.
+    expect_identical(
+      ix$root[1, ], as.integer(grid[1:2] + c(st$depth[1] * D, 0L)),
+      label = lab
+    )
   }
 })
 
