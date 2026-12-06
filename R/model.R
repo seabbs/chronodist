@@ -230,11 +230,8 @@ epidist_formula_model.epidist_chronodist_model <- function(data, formula,
   formula <- stats::update(formula, lhs)
   if (.cd_smooth_curve(data)) {
     if (is.null(formula$pforms$lroot)) {
-      # Five basis functions, cut to the days of a short window.
-      k <- min(5L, attr(data, "cd_W"))
-      formula <- formula + brms::lf(
-        stats::as.formula(sprintf("lroot ~ s(root_day, k = %d)", k))
-      )
+      # Three basis functions. A curve's window has at least three days.
+      formula <- formula + brms::lf(lroot ~ s(root_day, k = 3))
     }
     formula$pforms$lroot <- .cd_inline_curve_vars(formula$pforms$lroot)
     .cd_check_curve_formula(formula$pforms$lroot)
@@ -580,17 +577,15 @@ epidist_stancode.epidist_chronodist_model <- function(data, family, formula,
   # The smooth terms and their blocks, as brms numbers them.
   f <- stats::update(formula$pforms$lroot, .cd_y ~ .)
   gdata <- data.frame(root_day = data$root_day[rows], .cd_y = 0)
+  gsdata <- brms::make_standata(f, gdata)
   blocks <- sub(
-    "^Zs_", "",
-    grep("^Zs_[0-9]+_[0-9]+$", names(brms::make_standata(f, gdata)),
-      value = TRUE
-    )
+    "^Zs_", "", grep("^Zs_[0-9]+_[0-9]+$", names(gsdata), value = TRUE)
   )
+  # Smooths with no unpenalised part, such as a piecewise constant curve,
+  # have no linear term.
+  lin <- if (isTRUE(gsdata$Ks > 0)) "Xs_lroot[cd_grid] * bs_lroot"
   lp <- paste(
-    c(
-      "Xs_lroot[cd_grid] * bs_lroot",
-      sprintf("Zs_lroot_%s[cd_grid] * s_lroot_%s", blocks, blocks)
-    ),
+    c(lin, sprintf("Zs_lroot_%s[cd_grid] * s_lroot_%s", blocks, blocks)),
     collapse = " + "
   )
   return(sv +

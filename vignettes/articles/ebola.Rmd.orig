@@ -36,9 +36,9 @@ This article fits `chronodist` and [chronofix](https://epic-ic.github.io/chronof
 
 ## What you will learn
 
-- The three fits agree on most delays. For community deaths, `chronodist` puts the mean onset to outcome report at 12 days (90% interval 9 to 17) in both its fits, against 16 (10 to 27) in `chronofix`, because it gives delays over 60 days zero probability and so treats them as errors.
-- On this line list the root prior barely moves imputed onsets. On average they fall 3.3 to 3.9 days before the first recorded date in all three fits.
-- The `chronodist` approximation of `chronofix` is the fastest, with 19 to 173 times the ESS per second of `chronofix`. The default root curve costs more but still gives 1 to 7 times.
+- The three fits agree on most delays. For community deaths `chronodist` gives a shorter mean onset to outcome report than `chronofix`, because it gives delays over 60 days zero probability and so treats them as errors.
+- On this line list the root prior barely moves imputed onsets.
+- Both `chronodist` fits give more ESS per second than `chronofix`. The approximation of `chronofix` is the fastest, and the default root curve costs more.
 
 ## What might I need to know before starting
 
@@ -610,6 +610,7 @@ The gain has more than one source.
 `chronofix` uses Gibbs and Metropolis-Hastings updates written in R.
 `chronodist` uses the No-U-Turn sampler in compiled Stan code, which usually gives more effective samples per step.
 We have not separated the two, but we expect most of the gain comes from summing out the dates.
+A root curve with a larger `k` follows faster changes but is slower to fit (see the [growth-rate article](growth-rates.html)).
 
 # Delays over time and by country
 
