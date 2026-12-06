@@ -302,10 +302,10 @@ event_labels <- c(
   hospitalisation = "hospitalisation",
   outcomereport = "outcome report"
 )
-pmiss_text <- paste(
-  signif(pmiss, 2), event_labels[sub("pmiss", "", names(pmiss), fixed = TRUE)],
-  collapse = ", "
-)
+pmiss_text <- knitr::combine_words(paste(
+  signif(pmiss, 2), "for",
+  event_labels[sub("pmiss", "", names(pmiss), fixed = TRUE)]
+), oxford_comma = FALSE)
 # Mean onset to outcome report in community deaths: median (90% interval).
 community <- draws |>
   filter(
@@ -440,7 +440,7 @@ It also shows `chronofix` placing them too late while incidence falls.
 
 We measure speed as the smallest bulk effective sample size (ESS) of the delay parameters, divided by the wall time of sampling with two chains in parallel, warm-up included.
 For `chronodist` this leaves out compiling the model.
-We fit all three to `r knitr::combine_words(c(250, 500, 1000, 2000))` cases.
+We fit all three to `r knitr::combine_words(c(250, 500, 1000, 2000), oxford_comma = FALSE)` cases.
 
 ```{r scaling, cache = TRUE}
 scaling <- purrr::map(c(250, 1000, 2000), \(n) {

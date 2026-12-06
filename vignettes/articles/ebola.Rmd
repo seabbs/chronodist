@@ -277,7 +277,7 @@ The fits differ most for onset to outcome report in community deaths, where some
 The posterior median and 90% interval of the mean of this delay are 12 (9 to 17) days with the defaults, 12 (9 to 17) with a flat prior and 16 (10 to 27) in `chronofix`.
 The median probability that a recorded date is wrong is 0.015, 0.016 and 0.014 in the three fits.
 With `obs_time = Inf` an unrecorded date is missing.
-The default fit puts the median probability that each event is unrecorded at 0.043 onset, 0.24 hospitalisation, 0.094 case report, 0.22 outcome report.
+The default fit puts the median probability that each event is unrecorded at 0.043 for onset, 0.24 for hospitalisation, 0.094 for case report and 0.22 for outcome report.
 `chronofix` does not model missingness.
 
 # Flagged errors and imputed onsets
@@ -386,7 +386,7 @@ It also shows `chronofix` placing them too late while incidence falls.
 
 We measure speed as the smallest bulk effective sample size (ESS) of the delay parameters, divided by the wall time of sampling with two chains in parallel, warm-up included.
 For `chronodist` this leaves out compiling the model.
-We fit all three to 250, 500, 1000, and 2000 cases.
+We fit all three to 250, 500, 1000 and 2000 cases.
 
 
 ``` r
