@@ -34,7 +34,7 @@ A flat prior, as in `chronofix`, makes onsets equally likely on every day.
 1. Simulate line lists that grow, stay flat, decline, or rise to a peak and fall.
 2. Fit each with the default curve, a flat prior and an exponential growth prior.
 3. Fit each with `chronofix`.
-4. Fit the line list with a peak with a larger `k`.
+4. Fit the line list with a peak with a larger `k`, and every line list with a smaller `k`.
 5. Compare imputed onsets with the truth, by when people were first recorded.
 
 ## What you will learn
@@ -334,6 +334,17 @@ fit_curve_k <- list(
 )
 ```
 
+A smaller `k` gives a stiffer curve that is quicker to fit.
+We fit every line list with `k = 3`.
+
+```{r fit-curve-k3, cache = TRUE, results = "hide"}
+stiff <- brms::bf(mu ~ 1, lroot ~ s(root_day, k = 3))
+fit_curve_k3 <- purrr::map(
+  sims, fit_chronodist,
+  primary = "curve", formula = stiff
+)
+```
+
 ```{r fit-cf, cache = TRUE, results = "hide"}
 fit_cf <- purrr::map(sims, fit_chronofix)
 ```
@@ -341,9 +352,12 @@ fit_cf <- purrr::map(sims, fit_chronofix)
 <details><summary>Click to expand for code to combine the fits</summary>
 
 ```{r fit-all}
-models <- c("uniform", "expgrowth", "curve", "curve, k = 15", "chronofix")
+models <- c(
+  "uniform", "expgrowth", "curve", "curve, k = 3", "curve, k = 15",
+  "chronofix"
+)
 by_model <- list(
-  fit_uniform, fit_expgrowth, fit_curve, fit_curve_k, fit_cf
+  fit_uniform, fit_expgrowth, fit_curve, fit_curve_k3, fit_curve_k, fit_cf
 ) |>
   purrr::set_names(models)
 # Stack one part of every fit, labelled by phase and model.
@@ -450,7 +464,7 @@ Its imputed onsets are too early in growth and too late in decline, as a flat pr
 
 The bias is largest for people first recorded early in a growing line list.
 Their onsets are imputed `r bi("growing", "uniform", "first two weeks", flip = TRUE)` days too early with a flat prior, `r bi("growing", "chronofix", "first two weeks", flip = TRUE)` with `chronofix`.
-The default curve is `r bi("growing", "curve", "first two weeks")` days out.
+The default curve is `r bi("growing", "curve", "first two weeks")` days out, and the curve with `k = 3` `r bi("growing", "curve, k = 3", "first two weeks")` days.
 Only `r sum(sims[["declining"]]$when == "last two weeks")` people were first recorded in the last two weeks of the declining line list, so the numbers there are noisy.
 For them a flat prior imputes onsets `r bi("declining", "uniform", "last two weeks")` days too late and `chronofix` `r bi("declining", "chronofix", "last two weeks")` days too late.
 The default curve gives `r bi("declining", "curve", "last two weeks")` days, too early on average and very uncertain.
@@ -535,13 +549,18 @@ conv <- by_model |>
   }) |>
   bind_rows(.id = "model")
 secs <- conv |>
-  summarise(seconds = mean(seconds), .by = model)
+  summarise(seconds = mean(seconds), ess_s = mean(ess / seconds), .by = model)
+ess_s <- stats::setNames(secs$ess_s, secs$model)
 secs <- stats::setNames(secs$seconds, secs$model)
 ```
 
 Times are the wall time of sampling with two chains in parallel.
 On average a `chronodist` fit took `r round(secs[["curve"]])` seconds with the default curve, `r round(secs[["uniform"]])` with a flat prior and `r round(secs[["expgrowth"]])` with growth.
-The curve with `k = 15` took `r round(secs[["curve, k = 15"]])` seconds.
+The curve with `k = 15` took `r round(secs[["curve, k = 15"]])` seconds, and with `k = 3` `r round(secs[["curve, k = 3"]])` seconds.
+The smallest bulk ESS per second averaged `r signif(ess_s[["curve"]], 2)` with the default curve, `r signif(ess_s[["curve, k = 3"]], 2)` with `k = 3` and `r signif(ess_s[["uniform"]], 2)` with a flat prior.
+A curve costs more per step than a flat prior, as the weight of each root day differs.
+With `k = 5` the data pin the curve's wiggles tightly, so the sampler also needs more steps; `k = 3` has fewer wiggles to pin.
+Use `k = 3` when speed matters more than following changes in the growth rate.
 A `chronofix` fit took `r round(secs[["chronofix"]] / 60)` minutes.
 Across all fits the largest R-hat of the main parameters (the `b_` coefficients in `chronodist`, the delay means and error probability in `chronofix`) was `r round(max(conv$rhat), 3)` and the smallest bulk effective sample size was `r round(min(conv$ess))`.
 The `chronodist` fits had `r sum(conv$divergent)` divergent transitions.
