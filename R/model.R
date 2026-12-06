@@ -59,6 +59,9 @@ epidist_family_model.epidist_chronodist_model <- function(data, family, ...) {
     posterior_predict = .cd_posterior_predict
   )
   fam$chronodist <- c(.cd_info(data), list(spec = spec))
+  # The class gives `epidist` the delay family behind it, through
+  # `epidist_delay_family.chronodist_family()`.
+  class(fam) <- c("chronodist_family", class(fam))
   return(fam)
 }
 

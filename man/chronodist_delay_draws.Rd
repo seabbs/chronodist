@@ -69,6 +69,7 @@ Other postprocess:
 \code{\link[=chronodist_linelist]{chronodist_linelist()}},
 \code{\link[=chronodist_predicted_draws]{chronodist_predicted_draws()}},
 \code{\link[=chronodist_prob_draws]{chronodist_prob_draws()}},
-\code{\link[=chronodist_root_draws]{chronodist_root_draws()}}
+\code{\link[=chronodist_root_draws]{chronodist_root_draws()}},
+\code{\link[=epidist_delay_family.chronodist_family]{epidist_delay_family.chronodist_family()}}
 }
 \concept{postprocess}
