@@ -29,7 +29,7 @@ The pkgdown site follows the four kinds of documentation, in this order.
 | Group | Holds | Where |
 |---|---|---|
 | Home | The README | `README.Rmd` |
-| Tutorials | Getting started, then worked examples | `vignettes/articles/` |
+| Tutorials | Getting started, then worked examples | `vignettes/chronodist.Rmd.orig`, then `vignettes/articles/` |
 | How-to guides | Task pages and the FAQ | `vignettes/articles/` |
 | Explanation | The model and its likelihood, and how it differs from chronofix | `vignettes/articles/` |
 | Reference | Function reference, grouped by `@family` | `_pkgdown.yml` |

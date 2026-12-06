@@ -1,28 +1,41 @@
 # Rebuilds the precompiled articles and opens a pull request with them.
 #
-# Articles whose fits are too slow for the pkgdown job are written as
-# `vignettes/articles/<name>.Rmd.orig`. This workflow knits each one to
-# `<name>.Rmd`, with its figures in `vignettes/articles/figures/`, so pkgdown
-# renders the stored output without fitting anything. Articles are left out
-# of the package build, so CRAN never fits a model.
+# Vignettes and articles whose fits are too slow for the pkgdown job are
+# written as `<name>.Rmd.orig`, in `vignettes/` or `vignettes/articles/`.
+# This workflow knits each one to `<name>.Rmd`, with its figures in the
+# `figures/` folder beside it, so pkgdown and CRAN render the stored output
+# without fitting anything.
+#
+# Each file is knitted in its own job, so the slowest file sets the run time.
+# `chronofix` fits do not depend on chronodist, so they are kept in the
+# Actions cache and refitted only when their data, their code or chronofix
+# change. Set `CHRONOFIX_CACHE` to a folder to do the same locally.
 #
 # The action runs when:
 # - an `.Rmd.orig` or this workflow changes on main
 # - it is run manually. On a branch other than main the knitted output is
-#   committed back to that branch, so a pull request can carry it.
+#   committed back to that branch, so a pull request can carry it. The
+#   `files` input knits only the files whose names match a regular
+#   expression.
 # - on the first day of each month, to catch changes in chronodist or its
 #   dependencies
-# To knit an article locally run the R code in the "Knit articles" step from
-# the package root.
+# To knit a file locally run the R code in the "Knit" step from the package
+# root, with `file` set to its path.
 on:
   push:
     branches: [main]
     paths:
+      - 'vignettes/*.Rmd.orig'
       - 'vignettes/articles/*.Rmd.orig'
       - .github/workflows/render-articles.yaml
   schedule:
     - cron: '0 6 1 * *'
   workflow_dispatch:
+    inputs:
+      files:
+        description: 'Regular expression for the files to knit (all if empty)'
+        required: false
+        default: ''
 
 # Knits take over an hour, so a newer push queues behind a running knit
 # instead of cancelling it. Otherwise frequent merges stop any knit finishing.
@@ -33,13 +46,40 @@ concurrency:
 name: render-articles
 
 jobs:
-  render-articles:
+  list:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
+    outputs:
+      files: ${{ steps.list.outputs.files }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: List files to knit
+        id: list
+        env:
+          PATTERN: ${{ inputs.files }}
+        run: |
+          files=$(
+            ls vignettes/*.Rmd.orig vignettes/articles/*.Rmd.orig |
+              jq -R -s -c --arg p "$PATTERN" '
+                split("\n") | map(select(length > 0 and test($p))) |
+                map({path: ., name: (split("/")[-1] | sub("[.]Rmd[.]orig$"; ""))})
+              '
+          )
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+          echo "$files"
+
+  knit:
+    needs: list
+    if: needs.list.outputs.files != '[]'
+    runs-on: ubuntu-latest
+    name: knit ${{ matrix.file.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.list.outputs.files) }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      CHRONOFIX_CACHE: ${{ github.workspace }}/vignettes/articles/cache/chronofix
     steps:
       - uses: actions/checkout@v7
 
@@ -65,22 +105,83 @@ jobs:
           cmdstan-version: 'latest'
           num-cores: 2
 
-      - name: Knit articles
+      # Fits are stored by a hash of what they depend on, so a stale fit is
+      # never read. The newest cache for the file is restored.
+      - name: Restore chronofix fits
+        uses: actions/cache/restore@v4
+        with:
+          path: vignettes/articles/cache/chronofix
+          key: chronofix-${{ matrix.file.name }}-${{ github.run_id }}
+          restore-keys: chronofix-${{ matrix.file.name }}-
+
+      - name: Knit
+        env:
+          FILE: ${{ matrix.file.path }}
         run: |
-          setwd(file.path("vignettes", "articles"))
+          file <- Sys.getenv("FILE")
+          # Fits used by this knit are touched, so the rest can be pruned.
+          started <- Sys.time()
+          setwd(dirname(file))
           # Outside a bookdown render knitr writes a plain markdown image,
           # with no chunk label, so \@ref(fig:label) resolves to "??". This
           # makes knitr write the labelled figure that bookdown numbers.
           knitr::opts_knit$set(bookdown.internal.label = TRUE)
-          for (file in list.files(pattern = "[.]Rmd[.]orig$")) {
-            message("knitting ", file)
-            out <- sub("[.]orig$", "", file)
-            knitr::knit(file, out)
-            # knitr leaves trailing whitespace in printed output, which the
-            # pre-commit hooks reject.
-            writeLines(sub("[ \t]+$", "", readLines(out)), out)
-          }
+          out <- sub("[.]orig$", "", basename(file))
+          knitr::knit(basename(file), out)
+          # knitr leaves trailing whitespace in printed output, which the
+          # pre-commit hooks reject.
+          writeLines(sub("[ \t]+$", "", readLines(out)), out)
+          cache <- Sys.getenv("CHRONOFIX_CACHE")
+          old <- list.files(cache, full.names = TRUE)
+          unlink(old[file.mtime(old) < started])
         shell: Rscript {0}
+
+      # Saved even when the knit fails, so the next run reuses finished fits.
+      - name: Save chronofix fits
+        if: always() && hashFiles('vignettes/articles/cache/chronofix/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: vignettes/articles/cache/chronofix
+          key: chronofix-${{ matrix.file.name }}-${{ hashFiles('vignettes/articles/cache/chronofix/**') }}
+
+      - name: Bundle the knitted output
+        env:
+          FILE: ${{ matrix.file.path }}
+          NAME: ${{ matrix.file.name }}
+        run: |
+          dir=$(dirname "$FILE")
+          tar -czf "knit-$NAME.tar.gz" "$dir/$NAME.Rmd" \
+            $(ls "$dir"/figures/"$NAME"-* 2>/dev/null)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: knit-${{ matrix.file.name }}
+          path: knit-${{ matrix.file.name }}.tar.gz
+          retention-days: 5
+
+  commit:
+    needs: knit
+    # Keep the files that knitted even if another failed.
+    if: ${{ !cancelled() && needs.knit.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: knit-*
+          merge-multiple: true
+
+      - name: Unpack the knitted output
+        run: |
+          for f in knit-*.tar.gz; do
+            [ -e "$f" ] || continue
+            tar -xzf "$f"
+            rm "$f"
+          done
 
       - name: Create pull request
         if: github.ref == 'refs/heads/main'
@@ -95,6 +196,8 @@ jobs:
           reviewers: seabbs
           labels: "documentation"
           add-paths: |
+            vignettes/*.Rmd
+            vignettes/figures
             vignettes/articles/*.Rmd
             vignettes/articles/figures
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -104,7 +207,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vignettes/articles/*.Rmd vignettes/articles/figures
+          git add vignettes/*.Rmd vignettes/figures \
+            vignettes/articles/*.Rmd vignettes/articles/figures
           git diff --cached --quiet && exit 0
           git commit -m "docs: rebuild precompiled articles"
           git push

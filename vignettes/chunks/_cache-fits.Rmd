@@ -1,0 +1,34 @@
+```{r cache-fits-helper, include = FALSE}
+# chronofix fits do not depend on chronodist, so CI keeps them between runs
+# in the folder named by `CHRONOFIX_CACHE`. A fit is reused while its
+# inputs, the code that fits it, `extra` and chronofix are unchanged.
+cache_fits <- function(fn, extra = NULL) {
+  force(fn)
+  force(extra)
+  cache_dir <- Sys.getenv("CHRONOFIX_CACHE")
+  if (!nzchar(cache_dir)) {
+    return(fn)
+  }
+  cf_version <- unlist(
+    utils::packageDescription("chronofix")[c("Version", "RemoteSha")]
+  )
+  return(function(...) {
+    key_file <- tempfile()
+    saveRDS(
+      list(list(...), deparse(fn), extra, cf_version), key_file,
+      compress = FALSE
+    )
+    path <- file.path(cache_dir, paste0(tools::md5sum(key_file), ".rds"))
+    unlink(key_file)
+    if (file.exists(path)) {
+      # Marks the fit as used, so CI keeps it.
+      Sys.setFileTime(path, Sys.time())
+      return(readRDS(path))
+    }
+    fit <- fn(...)
+    dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
+    saveRDS(fit, path)
+    return(fit)
+  })
+}
+```

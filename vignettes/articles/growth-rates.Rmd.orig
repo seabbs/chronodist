@@ -310,6 +310,16 @@ fit_chronofix <- function(sim) {
 }
 ```
 
+```{r cache-chronofix, child = "../chunks/_cache-fits.Rmd"}
+```
+
+```{r cache-chronofix-fits, include = FALSE}
+fit_chronofix <- cache_fits(
+  fit_chronofix,
+  extra = list(date_min, obs_time, deparse(onset_error))
+)
+```
+
 </details>
 
 ```{r fit-uniform, cache = TRUE, results = "hide"}

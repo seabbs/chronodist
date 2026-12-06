@@ -206,6 +206,13 @@ fit_chronofix <- function(cases) {
 }
 ```
 
+```{r cache-chronofix, child = "../chunks/_cache-fits.Rmd"}
+```
+
+```{r cache-chronofix-fits, include = FALSE}
+fit_chronofix <- cache_fits(fit_chronofix, extra = list(hosp, events))
+```
+
 </details>
 
 <details><summary>Click to expand for code to fit chronodist</summary>
@@ -496,12 +503,12 @@ For the limits of the root curve, see the [model vignette](model.html#root-limit
 
 We measure speed as the smallest bulk effective sample size (ESS) of the delay parameters, divided by the wall time of sampling with two chains in parallel, warm-up included.
 For `chronodist` this leaves out compiling the model.
-We fit all three to `r knitr::combine_words(c(250, 500, 1000, 2000))` cases (Figure \@ref(fig:scaling-plot)).
+We fit all three to `r knitr::combine_words(c(250, 500, 1000))` cases (Figure \@ref(fig:scaling-plot)).
 
 <details><summary>Click to expand for code to fit each size</summary>
 
 ```{r scaling, cache = TRUE, results = "hide"}
-scaling <- purrr::map(c(250, 1000, 2000), \(n) {
+scaling <- purrr::map(c(250, 1000), \(n) {
   sampled <- sample_cases(n)
   fits <- list(
     "chronodist, defaults" = fit_chronodist(sampled),
