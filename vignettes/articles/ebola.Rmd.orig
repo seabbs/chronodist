@@ -610,7 +610,7 @@ The gain has more than one source.
 `chronofix` uses Gibbs and Metropolis-Hastings updates written in R.
 `chronodist` uses the No-U-Turn sampler in compiled Stan code, which usually gives more effective samples per step.
 We have not separated the two, but we expect most of the gain comes from summing out the dates.
-A stiffer root curve is faster to fit, at some cost in flexibility (see the [growth-rate article](growth-rates.html)).
+A root curve with a larger `k` follows faster changes but is slower to fit (see the [growth-rate article](growth-rates.html)).
 
 # Delays over time and by country
 
