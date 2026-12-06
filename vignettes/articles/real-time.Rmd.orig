@@ -47,6 +47,7 @@ knitr::opts_chunk$set(
 
 ```{r packages}
 library(chronodist)
+library(epidist)
 library(brms)
 library(dplyr)
 library(tidyr)
@@ -187,7 +188,7 @@ For each model and cut we fit three times:
 
 ```{r fit-function}
 fit_cd <- function(data, formula) {
-  return(epidist::epidist(
+  return(epidist(
     data,
     formula = formula, family = Gamma(link = "log"), prior = prior,
     backend = "cmdstanr", chains = 2, cores = 2, warmup = 500,
@@ -201,7 +202,7 @@ fit_cd <- function(data, formula) {
 # Lower settings for local knits only.
 if (nzchar(Sys.getenv("CHRONODIST_FAST_KNIT"))) {
   fit_cd <- function(data, formula) {
-    return(epidist::epidist(
+    return(epidist(
       data,
       formula = formula, family = Gamma(link = "log"), prior = prior,
       backend = "cmdstanr", chains = 1, cores = 1, warmup = 250,
@@ -250,7 +251,7 @@ We show hospitalised survivors for the first three delays and community deaths f
 
 ```{r estimates}
 mean_delays <- function(fit, cut) {
-  rows <- fit$data |>
+  rows <- epidist_strata(fit) |>
     filter(pathway %in% c("hospitalised-alive", "community-dead")) |>
     distinct(pathway, .keep_all = TRUE) |>
     mutate(month = as.numeric(cut - 7 - start) %/% 28)
@@ -293,9 +294,9 @@ p_recovery <- ggplot(draws, aes(x = cut, y = mean, colour = fit)) +
     delay ~ model,
     scales = "free_y", labeller = label_wrap_gen(20)
   ) +
-  epidist::scale_colour_epidist() +
+  scale_colour_epidist() +
   labs(x = "Cut date", y = "Mean delay (days)", colour = NULL) +
-  epidist::theme_epidist()
+  theme_epidist()
 ```
 
 </details>
@@ -325,9 +326,9 @@ p_bias <- ggplot(bias, aes(x = cut, y = bias, colour = fit)) +
     delay ~ model,
     scales = "free_y", labeller = label_wrap_gen(20)
   ) +
-  epidist::scale_colour_epidist() +
+  scale_colour_epidist() +
   labs(x = "Cut date", y = "Bias (days)", colour = NULL) +
-  epidist::theme_epidist()
+  theme_epidist()
 ```
 
 </details>
@@ -348,8 +349,10 @@ worst <- function(f) {
   return(largest)
 }
 covered <- function(f) {
-  s <- filter(summ, fit == f)
-  return(paste(sum(s$.lower <= 0 & s$.upper >= 0), "of", nrow(s)))
+  counts <- summ |>
+    filter(fit == f) |>
+    summarise(covers = sum(.lower <= 0 & .upper >= 0), total = n())
+  return(paste(counts$covers, "of", counts$total))
 }
 describe <- function(f) {
   w <- worst(f)

@@ -46,12 +46,15 @@ Read the [getting started article](chronodist.html) and [chronodist and chronofi
 
 ## Packages used in this article
 
-We use `chronodist`, `chronofix` (`remotes::install_github("epic-ic/chronofix")`), CmdStan, `brms`, `dplyr`, `tidyr`, `purrr`, `ggplot2` and `tidybayes`.
+We use `chronodist`, `epidist`, `chronofix` (`remotes::install_github("epic-ic/chronofix")`), CmdStan, `brms`, `dplyr`, `tidyr`, `purrr`, `ggplot2`, `tidybayes` and `posterior`.
 
 ```{r packages}
 library(chronodist)
+library(epidist)
 library(brms)
 library(dplyr)
+library(tidyr)
+library(purrr)
 library(ggplot2)
 library(tidybayes)
 ```
@@ -71,7 +74,7 @@ url <- file.path(
   "rstb20160308supp1.csv"
 )
 events <- c("onset", "case_report", "hospitalisation", "outcome_report")
-ebola <- utils::read.csv(url) |>
+ebola <- read.csv(url) |>
   mutate(row_id = row_number()) |>
   filter(
     EpiCaseDef == "confirmed", !is.na(FinalStatus), !retrospective,
@@ -101,12 +104,15 @@ ebola <- utils::read.csv(url) |>
 # A sample within pathway, so each pathway keeps its share of cases.
 sample_cases <- function(n, seed = 20161208) {
   set.seed(seed)
-  rows <- split(seq_len(nrow(ebola)), ebola$pathway) |>
-    purrr::map(\(i) {
-      return(i[sample.int(length(i), round(n * length(i) / nrow(ebola)))])
-    }) |>
-    unlist()
-  return(slice(ebola, sort(rows)))
+  # Sample each pathway in turn, keeping the line list order.
+  out <- ebola |>
+    mutate(.row = row_number()) |>
+    group_by(pathway) |>
+    slice(sample.int(n(), round(n * n() / nrow(ebola)))) |>
+    ungroup() |>
+    arrange(.row) |>
+    select(-.row)
+  return(out)
 }
 cases <- sample_cases(500)
 ```
@@ -167,7 +173,7 @@ Each runs two chains in parallel.
 ```{r fit-chronofix}
 # Earliest recorded date of each case.
 first_recorded <- function(cases, cols = events) {
-  return(purrr::reduce(select(cases, all_of(cols)), pmin, na.rm = TRUE))
+  return(reduce(select(cases, all_of(cols)), pmin, na.rm = TRUE))
 }
 
 fit_chronofix <- function(cases) {
@@ -184,7 +190,7 @@ fit_chronofix <- function(cases) {
       "community-alive", "community-dead", hosp, "community-dead", hosp,
       hosp
     ),
-    distribution = "gamma", stringsAsFactors = FALSE
+    distribution = "gamma"
   )
   control <- chronofix::chronofix_mcmc_control(
     n_steps = 6000, burnin = 2000, thinning_factor = 8, date_buffer = 15,
@@ -217,7 +223,7 @@ fit_chronodist <- function(cases, ...) {
     pathway = "pathway", obs_time = Inf, max_delay = 60, id = "row_id",
     ...
   )
-  fit <- epidist::epidist(
+  fit <- epidist(
     model_data,
     formula = formula, family = Gamma(link = "log"), prior = prior,
     backend = "cmdstanr", chains = 2, cores = 2, iter = 1000, seed = 1,
@@ -248,29 +254,26 @@ fits <- list(
 
 ```{r draws, include = FALSE}
 # Pathways each delay applies to.
-applies <- tidyr::tibble(
+applies <- tibble(
   delay = paste(delays$from, "to", delays$to), pathway = delays$pathway
 ) |>
-  tidyr::unnest_longer(pathway)
+  unnest_longer(pathway)
 # Draws of each delay's mean and sd by pathway, for the pathways it applies
 # to.
 delay_draws <- function(fit) {
   if (inherits(fit, "chronofix_mcmc_samples")) {
-    pars <- t(fit$pars)
+    pars <- as_tibble(t(fit$pars)) |>
+      mutate(.draw = row_number()) |>
+      pivot_longer(
+        matches("^delay[0-9]+_(mean|shape)$"),
+        names_to = c("i", ".value"), names_pattern = "delay([0-9]+)_(.*)",
+        names_transform = list(i = as.integer)
+      )
     out <- fit$delay_map |>
-      mutate(i = row_number()) |>
-      purrr::pmap(\(from, to, group, i, ...) {
-        return(data.frame(
-          .draw = seq_len(nrow(pars)), delay = paste(from, "to", to),
-          pathway = group, mean = pars[, paste0("delay", i, "_mean")],
-          shape = pars[, paste0("delay", i, "_shape")],
-          stringsAsFactors = FALSE
-        ))
-      }) |>
-      bind_rows() |>
+      mutate(i = row_number(), delay = paste(from, "to", to)) |>
+      inner_join(pars, by = "i") |>
       # chronofix's gamma has rate shape / mean, so sd is mean / sqrt(shape).
-      mutate(sd = mean / sqrt(shape)) |>
-      select(-shape)
+      transmute(.draw, delay, pathway = group, mean, sd = mean / sqrt(shape))
     return(out)
   }
   out <- chronodist_delay_draws(fit) |>
@@ -278,7 +281,7 @@ delay_draws <- function(fit) {
     select(.draw, delay, pathway, mean, sd)
   return(out)
 }
-draws <- purrr::map(fits, delay_draws) |>
+draws <- map(fits, delay_draws) |>
   bind_rows(.id = "model") |>
   mutate(model = factor(model, names(fits)))
 label <- function(x) {
@@ -291,7 +294,7 @@ label <- function(x) {
 
 ```{r delay-prep}
 p_delays <- draws |>
-  tidyr::pivot_longer(
+  pivot_longer(
     c(mean, sd),
     names_to = "summary", values_to = "value"
   ) |>
@@ -304,8 +307,8 @@ p_delays <- draws |>
   ) +
   scale_y_discrete(limits = rev) +
   labs(x = "Delay (days)", y = NULL, colour = NULL) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
@@ -317,18 +320,18 @@ p_delays
 ```{r perror, include = FALSE}
 # Posterior median and 90% interval of a vector of draws.
 med_qi <- function(x, digits = 2) {
-  qs <- signif(stats::quantile(x, c(0.05, 0.95)), digits)
+  qs <- signif(quantile(x, c(0.05, 0.95)), digits)
   return(sprintf(
     "%s (90%% interval %s to %s)", signif(median(x), digits), qs[1], qs[2]
   ))
 }
 perror <- c(
-  purrr::map_chr(fits[1:2], \(f) med_qi(chronodist_prob_draws(f)$perror)),
+  map_chr(fits[1:2], \(f) med_qi(chronodist_prob_draws(f)$perror)),
   chronofix = med_qi(fits$chronofix$pars["prob_error", ])
 )
 pmiss <- chronodist_prob_draws(fits[[1]]) |>
   select(starts_with("pmiss")) |>
-  purrr::map_chr(med_qi)
+  map_chr(med_qi)
 event_labels <- c(
   onset = "onset", casereport = "case report",
   hospitalisation = "hospitalisation",
@@ -357,11 +360,11 @@ community <- draws |>
   summarise(
     text = sprintf(
       "%.0f (%.0f to %.0f)", median(mean),
-      stats::quantile(mean, 0.05), stats::quantile(mean, 0.95)
+      quantile(mean, 0.05), quantile(mean, 0.95)
     ),
     .by = model
-  )
-community <- stats::setNames(community$text, community$model)
+  ) |>
+  pull(text, name = model)
 ```
 
 The fits differ most for onset to outcome report in community deaths (Figure \@ref(fig:delay-plot)).
@@ -385,14 +388,15 @@ Each fit gives the posterior probability that each recorded date is wrong (Figur
 cf_error <- rowMeans(
   fits$chronofix$augmented_data$error_indicators,
   dims = 2
-)
-flags <- purrr::map(fits[1:2], \(f) {
+) |>
+  as_tibble(rownames = "id") |>
+  pivot_longer(-id, names_to = "event", values_to = "p_error_cf")
+flags <- map(fits[1:2], \(f) {
   out <- chronodist_dates(f, attr(f, "data"), ndraws = 200) |>
     filter(!is.na(recorded)) |>
-    transmute(
-      event, p_error,
-      p_error_cf = cf_error[cbind(as.character(id), event)]
-    )
+    mutate(id = as.character(id)) |>
+    left_join(cf_error, by = c("id", "event")) |>
+    select(event, p_error, p_error_cf)
   return(out)
 }) |>
   bind_rows(.id = "model")
@@ -402,8 +406,8 @@ p_flags <- ggplot(flags, aes(x = p_error_cf, y = p_error, colour = model)) +
   facet_wrap(~ label(event), nrow = 1) +
   coord_equal() +
   labs(x = "P(error), chronofix", y = "P(error), chronodist", colour = NULL) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
@@ -414,8 +418,8 @@ p_flags
 
 ```{r flags-agree, include = FALSE}
 flagged <- flags |>
-  summarise(n = sum(p_error >= 0.5), .by = model)
-flagged <- stats::setNames(flagged$n, flagged$model)
+  summarise(n = sum(p_error >= 0.5), .by = model) |>
+  pull(n, name = model)
 flagged_cf <- flags |>
   filter(model == "chronodist, defaults") |>
   summarise(n = sum(p_error_cf >= 0.5)) |>
@@ -433,24 +437,26 @@ no_onset <- cases |>
   mutate(first = first_recorded(cases, events[-1])) |>
   filter(is.na(onset)) |>
   select(row_id, first)
-cf_onset <- fits$chronofix$augmented_data$estimated_dates[
-  as.character(no_onset$row_id), "onset",
-]
-cd_draws <- purrr::map(fits[1:2], \(f) {
-  out <- chronodist_date_draws(f, attr(f, "data"), ndraws = 200) |>
-    filter(event == "onset", is.na(recorded)) |>
-    transmute(row_id = as.integer(id), .draw, onset = as.numeric(date))
-  return(out)
-})
-cd_onset <- purrr::map(
-  cd_draws, \(d) summarise(d, onset = mean(onset), .by = row_id)
+# Draws of each imputed onset, as days since 1970-01-01.
+cf_draws <- fits$chronofix$augmented_data$estimated_dates[, "onset", ] |>
+  as_tibble(rownames = "row_id", .name_repair = "unique_quiet") |>
+  pivot_longer(-row_id, names_to = ".draw", values_to = "onset") |>
+  mutate(
+    row_id = as.integer(row_id), .draw = match(.draw, unique(.draw)),
+    onset = as.numeric(onset)
+  ) |>
+  semi_join(no_onset, by = "row_id")
+onset_draws <- c(
+  list(chronofix = cf_draws),
+  map(fits[1:2], \(f) {
+    out <- chronodist_date_draws(f, attr(f, "data"), ndraws = 200) |>
+      filter(event == "onset", is.na(recorded)) |>
+      transmute(row_id = as.integer(id), .draw, onset = as.numeric(date))
+    return(out)
+  })
 )
-imputed <- c(
-  list(chronofix = data.frame(
-    row_id = no_onset$row_id, onset = rowMeans(cf_onset)
-  )),
-  cd_onset
-) |>
+imputed <- onset_draws |>
+  map(\(d) summarise(d, onset = mean(onset), .by = row_id)) |>
   bind_rows(.id = "model") |>
   inner_join(no_onset, by = "row_id") |>
   mutate(
@@ -462,8 +468,8 @@ p_onset <- ggplot(imputed, aes(x = first, y = -onset, colour = model)) +
     x = "First recorded date", y = "Days from imputed onset",
     colour = NULL
   ) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
@@ -474,16 +480,13 @@ p_onset
 
 ```{r onset-numbers, include = FALSE}
 # Mean days from imputed onset to first recorded date in each draw.
-gap_draws <- c(
-  list(chronofix = colMeans(as.numeric(no_onset$first) - cf_onset)),
-  purrr::map(cd_draws, \(d) {
-    out <- d |>
-      inner_join(no_onset, by = "row_id") |>
-      summarise(gap = mean(as.numeric(first) - onset), .by = .draw)
-    return(out$gap)
-  })
-)
-gap <- purrr::map_chr(gap_draws, med_qi)
+gap <- map_chr(onset_draws, \(d) {
+  out <- d |>
+    inner_join(no_onset, by = "row_id") |>
+    summarise(gap = mean(as.numeric(first) - onset), .by = .draw) |>
+    pull(gap)
+  return(med_qi(out))
+})
 ```
 
 On average the imputed onset falls `r gap[["chronodist, defaults"]]`, `r gap[["chronodist, approximating chronofix"]]` and `r gap[["chronofix"]]` days before the first recorded date.
@@ -501,7 +504,7 @@ We fit all three to `r knitr::combine_words(c(250, 500, 1000, 2000))` cases (Fig
 <details><summary>Click to expand for code to fit each size</summary>
 
 ```{r scaling, cache = TRUE, results = "hide"}
-scaling <- purrr::map(c(250, 1000, 2000), \(n) {
+scaling <- map(c(250, 1000, 2000), \(n) {
   sampled <- sample_cases(n)
   fits <- list(
     "chronodist, defaults" = fit_chronodist(sampled),
@@ -523,10 +526,10 @@ scaling <- purrr::map(c(250, 1000, 2000), \(n) {
 ```{r speed}
 ess_per_second <- function(fit) {
   if (inherits(fit, "chronofix_mcmc_samples")) {
-    pars <- t(fit$pars)
-    pars <- pars[, grepl("^delay[0-9]+_(mean|shape)$", colnames(pars))]
     # Draws of both chains, one after the other.
-    ess <- apply(pars, 2, \(x) posterior::ess_bulk(matrix(x, ncol = 2)))
+    ess <- as_tibble(t(fit$pars)) |>
+      select(matches("^delay[0-9]+_(mean|shape)$")) |>
+      map_dbl(\(x) posterior::ess_bulk(matrix(x, ncol = 2)))
   } else {
     d <- posterior::as_draws_df(fit)
     ess <- posterior::summarise_draws(
@@ -537,16 +540,16 @@ ess_per_second <- function(fit) {
   return(min(ess) / attr(fit, "seconds"))
 }
 speed <- c(list(list(n = nrow(cases), fits = fits)), scaling) |>
-  purrr::map(\(s) {
-    return(data.frame(
+  map(\(s) {
+    return(tibble(
       model = names(s$fits), n = s$n,
-      seconds = purrr::map_dbl(s$fits, attr, "seconds"),
-      ess_per_s = purrr::map_dbl(s$fits, ess_per_second)
+      seconds = map_dbl(s$fits, attr, "seconds"),
+      ess_per_s = map_dbl(s$fits, ess_per_second)
     ))
   }) |>
   bind_rows()
 speed_long <- speed |>
-  tidyr::pivot_longer(
+  pivot_longer(
     c(seconds, ess_per_s),
     names_to = "what", values_to = "value"
   ) |>
@@ -563,8 +566,8 @@ p_speed <- ggplot(speed_long, aes(x = n, y = value, colour = model)) +
   scale_y_log10() +
   facet_wrap(~what, scales = "free_y") +
   labs(x = "Cases in the line list", y = NULL, colour = NULL) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
@@ -584,26 +587,17 @@ at <- function(m, n = 500, what = "ess_per_s") {
 ratio <- function(m) {
   out <- speed |>
     filter(model %in% c(m, "chronofix")) |>
-    tidyr::pivot_wider(id_cols = n, names_from = model, values_from = ess_per_s)
-  return(out[[m]] / out$chronofix)
+    pivot_wider(id_cols = n, names_from = model, values_from = ess_per_s)
+  return(pull(out, all_of(m)) / pull(out, chronofix))
 }
 # Convergence of the chronodist fits.
-conv <- purrr::map(fits[1:2], \(f) {
-  rhat <- posterior::summarise_draws(
-    posterior::subset_draws(posterior::as_draws_df(f), "^b_", regex = TRUE),
-    "rhat"
-  )$rhat
-  return(data.frame(
-    rhat = max(rhat, na.rm = TRUE),
-    divergent = sum(brms::nuts_params(f, pars = "divergent__")$Value)
-  ))
-}) |>
+conv <- map(fits[1:2], epidist_diagnostics) |>
   bind_rows(.id = "model")
 ```
 
 With 500 cases the fits took `r round(at("chronodist, defaults", what = "seconds"))`, `r round(at("chronodist, approximating chronofix", what = "seconds"))` and `r round(at("chronofix", what = "seconds"))` seconds.
 Across these sizes the default `chronodist` gave `r round(min(ratio("chronodist, defaults")))` to `r round(max(ratio("chronodist, defaults")))` times the ESS per second of `chronofix`, and our approximation of `chronofix` `r round(min(ratio("chronodist, approximating chronofix")))` to `r round(max(ratio("chronodist, approximating chronofix")))` times.
-The two `chronodist` fits to 500 cases had a largest R-hat of `r round(max(conv$rhat), 3)` and `r sum(conv$divergent)` divergent transitions.
+The two `chronodist` fits to 500 cases had a largest R-hat of `r round(max(conv$max_rhat), 3)` and `r sum(conv$divergent_transitions)` divergent transitions.
 `chronofix` updates every case's dates at each step, so its cost grows with the number of cases.
 `chronodist` sums over the dates of each unique pattern of recorded dates, and the number of patterns grows more slowly.
 The gain has more than one source.
@@ -650,7 +644,7 @@ cov_data <- as_epidist_chronodist_model(
   cov_cases, delays,
   pathway = "pathway", obs_time = Inf, max_delay = 60, id = "row_id"
 )
-cov_fit <- epidist::epidist(
+cov_fit <- epidist(
   cov_data,
   formula = cov_formula, family = Gamma(link = "log"), prior = cov_prior,
   backend = "cmdstanr", chains = 2, cores = 2, iter = 1000, seed = 1,
@@ -661,15 +655,15 @@ cov_fit <- epidist::epidist(
 <details><summary>Click to expand for code to plot the delays over time</summary>
 
 ```{r covariates-prep}
-periods <- seq(0, max(cov_cases$period))
-countries <- levels(cov_cases$country)
+# One hospitalised survivor for each country and period.
 nd <- cov_data |>
   filter(pathway == "hospitalised-alive") |>
-  slice(rep(1, length(periods) * length(countries))) |>
-  mutate(
-    period = rep(periods, length(countries)),
-    country = factor(rep(countries, each = length(periods)), countries)
-  )
+  slice(1) |>
+  select(-period, -country) |>
+  cross_join(expand_grid(
+    country = factor(levels(cov_cases$country)),
+    period = seq(0, max(cov_cases$period))
+  ))
 dd <- chronodist_delay_draws(cov_fit, newdata = nd, ndraws = 200) |>
   filter(delay == "onset to hospitalisation") |>
   mutate(date = min(recorded) + 56 * period)
@@ -681,8 +675,8 @@ p_covariates <- ggplot(
     x = "Start of two-month period of first recorded date",
     y = "Mean onset to hospitalisation (days)", fill = NULL, colour = NULL
   ) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
@@ -692,15 +686,11 @@ p_covariates
 ```
 
 ```{r covariates-conv, include = FALSE}
-cov_rhat <- max(posterior::summarise_draws(
-  posterior::subset_draws(posterior::as_draws_df(cov_fit), "^b_", regex = TRUE),
-  "rhat"
-)$rhat, na.rm = TRUE)
-cov_div <- sum(brms::nuts_params(cov_fit, pars = "divergent__")$Value)
+cov_conv <- epidist_diagnostics(cov_fit)
 ```
 
 Figure \@ref(fig:covariates-plot) shows the mean delay for hospitalised cases who survived.
-The fit had a largest R-hat of `r round(cov_rhat, 3)` and `r cov_div` divergent transitions.
+The fit had a largest R-hat of `r round(cov_conv$max_rhat, 3)` and `r cov_conv$divergent_transitions` divergent transitions.
 The same `brms` formulas work in `chronodist` as in `epidist`.
 
 # Going further

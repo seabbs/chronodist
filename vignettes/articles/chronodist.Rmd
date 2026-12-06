@@ -44,14 +44,16 @@ For the maths behind the model, read `vignette("model")` instead.
 
 You will need:
 
-- `chronodist`, `ggplot2`, `ggdist`, `dplyr` and `tidyr` installed;
+- `chronodist`, `epidist`, `ggplot2`, `ggdist`, `dplyr` and `tidyr` installed;
 - a few minutes for the model to fit.
 
 ```{r load}
 library(chronodist)
+library(epidist)
 library(dplyr)
 library(tidyr)
 library(ggplot2)
+library(ggdist)
 set.seed(101)
 ```
 
@@ -139,7 +141,7 @@ This speeds up the fit and has no effect on the likelihood.
 
 # Fit the model {#fit}
 
-We fit with `epidist::epidist()`.
+We fit with `epidist()`.
 Its family is shared by every delay, so every delay here is lognormal.
 `chronodist_family()` gives some delays a different family.
 Every distributional parameter defaults to an intercept, so `mu ~ 1` is enough here.
@@ -151,10 +153,10 @@ For an analysis, run more chains and iterations, and check the diagnostics.
 :::
 
 ```{r fit, results = "hide"}
-fit <- epidist::epidist(
+fit <- epidist(
   data,
   formula = mu ~ 1,
-  family = brms::lognormal(),
+  family = lognormal(),
   chains = 2, cores = 2, iter = 1000, refresh = 0
 )
 ```
@@ -168,11 +170,12 @@ Either backend can thread within chains with `threads = brms::threading()`.
 :::
 
 ```{r fit-summary}
-summary(fit)
+fit$family$dpars
+epidist_diagnostics(fit)
 ```
 
 The parameters of the second and third delays are suffixed with their names, `onsethosp` and `hospdeath`.
-All R-hat values are close to one, so the chains agree.
+The largest R-hat is close to one, so the chains agree.
 
 # Delays {#delay-estimates}
 
@@ -197,7 +200,9 @@ The draws are in the long format of `tidybayes`, with `.chain`, `.iteration` and
 So `ggdist` and `tidybayes` summaries work on them directly.
 
 ```{r delay-qi}
-ggdist::median_qi(dplyr::group_by(draws, delay), mean, sd)
+draws |>
+  group_by(delay) |>
+  median_qi(mean, sd)
 ```
 
 `chronodist_prob_draws()` gives draws of the error and missingness probabilities.
@@ -233,22 +238,24 @@ We can check the flags against the errors we simulated.
 <details><summary>Click to expand for code to match the flags with the simulated errors</summary>
 
 ```{r check-errors}
-sim_err <- stats::reshape(
-  sim$error,
-  direction = "long", idvar = "id",
-  varying = c("onset", "report", "hosp", "death"),
-  v.names = "error", timevar = "event",
-  times = c("onset", "report", "hosp", "death")
-)
-check <- merge(dates, sim_err[c("id", "event", "error")], by = c("id", "event"))
-check <- check[!is.na(check$recorded), ]
-flagged <- check$p_error >= 0.5
+sim_err <- sim$error |>
+  select(id, onset, report, hosp, death) |>
+  pivot_longer(-id, names_to = "event", values_to = "error")
+check <- dates |>
+  inner_join(sim_err, by = c("id", "event")) |>
+  filter(!is.na(recorded)) |>
+  summarise(
+    errors = sum(error),
+    found = sum(p_error >= 0.5 & error),
+    correct = sum(!error),
+    false_flags = sum(p_error >= 0.5 & !error)
+  )
 ```
 
 </details>
 
-Of the `r sum(check$error)` simulated errors, `r sum(flagged & check$error)` are flagged with an error probability of at least 0.5.
-So are `r sum(flagged & !check$error)` of the `r sum(!check$error)` correct dates.
+Of the `r check$errors` simulated errors, `r check$found` are flagged with an error probability of at least 0.5.
+So are `r check$false_flags` of the `r check$correct` correct dates.
 Errors that land close to the true date are hard to detect, as they fit the delays almost as well.
 
 `plot_chronodist_dates()` plots the corrected dates of people with a likely error.
@@ -268,17 +275,15 @@ imputed <- chronodist_linelist(fit, data, m = 10)
 <details><summary>Click to expand for code to plot one person's imputed dates</summary>
 
 ```{r linelist-prep}
-events <- c("onset", "report", "hosp", "death")
-person <- stats::reshape(
-  imputed[imputed$id == imputed$id[1], c(".imputation", events)],
-  direction = "long", idvar = ".imputation", varying = events,
-  v.names = "date", timevar = "event", times = events
-)
-p_linelist <- ggplot2::ggplot(
-  person, ggplot2::aes(x = date, y = .imputation, colour = event)
-) +
-  ggplot2::geom_point(na.rm = TRUE) +
-  ggplot2::labs(x = "Date", y = "Imputation", colour = "Event")
+person <- imputed |>
+  filter(id == first(id)) |>
+  pivot_longer(
+    c(onset, report, hosp, death),
+    names_to = "event", values_to = "date"
+  )
+p_linelist <- ggplot(person, aes(x = date, y = .imputation, colour = event)) +
+  geom_point(na.rm = TRUE) +
+  labs(x = "Date", y = "Imputation", colour = "Event")
 ```
 
 </details>
@@ -349,8 +354,8 @@ p_delays_check <- ggplot(
   facet_wrap(vars(delay), scales = "free_y") +
   coord_cartesian(xlim = c(-5, 30)) +
   labs(x = "Days between recorded dates", y = "Density", colour = NULL) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 
 share_recorded <- function(x, date) {
   out <- x |>
@@ -362,7 +367,7 @@ check_missing <- compare(
   share_recorded(pred, .prediction), share_recorded(recorded, recorded)
 )
 p_missing_check <- ggplot(check_missing, aes(x = share, y = event)) +
-  ggdist::stat_pointinterval(
+  stat_pointinterval(
     aes(colour = data),
     data = filter(check_missing, data == "Replicated")
   ) +
@@ -373,8 +378,8 @@ p_missing_check <- ggplot(check_missing, aes(x = share, y = event)) +
   ) +
   scale_y_discrete(limits = rev(c("onset", "report", "hosp", "death"))) +
   labs(x = "Share of dates recorded", y = NULL, colour = NULL) +
-  epidist::scale_colour_epidist() +
-  epidist::theme_epidist()
+  scale_colour_epidist() +
+  theme_epidist()
 ```
 
 </details>
